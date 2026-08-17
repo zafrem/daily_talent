@@ -36,7 +36,7 @@ function ensureDailyTasks_(dateStr, settings) {
       '제목_en': String(t['제목_en'] || ''),
       '카테고리': String(t['카테고리'] || ''),
       '달란트': Number(t['달란트']) || 0,
-      '마감시각': String(t['마감시각'] || ''),
+      '마감시각': hhmmStr_(t['마감시각']),
       '상태': STATUS.DAILY.PENDING,
       '완료시각_서버': '',
       '완료시각_기기': ''

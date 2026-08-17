@@ -21,10 +21,31 @@ function fmtDate_(date) {
  * @param {string} boundary "HH:mm"
  * @return {string} yyyy-MM-dd
  */
+function boundaryHM_(boundary) {
+  // Google Sheets returns a time cell ("04:00") as a Date, not a string.
+  // Reading/formatting both in TZ cancels the historical 1899 offset, so the
+  // hour/minute come out as displayed. Fall back to parsing an "HH:mm" string.
+  if (boundary instanceof Date && !isNaN(boundary.getTime())) {
+    return {
+      h: Number(Utilities.formatDate(boundary, TZ, 'H')) || 0,
+      m: Number(Utilities.formatDate(boundary, TZ, 'm')) || 0
+    };
+  }
+  var parts = String(boundary || '04:00').split(':');
+  return { h: Number(parts[0]) || 0, m: Number(parts[1]) || 0 };
+}
+
+/** Normalize a time cell to an "HH:mm" string; '' stays '' (no time set). */
+function hhmmStr_(v) {
+  if (v === '' || v === null || v === undefined) return '';
+  if (v instanceof Date && !isNaN(v.getTime())) return Utilities.formatDate(v, TZ, 'HH:mm');
+  return String(v).trim();
+}
+
 function logicalDate_(instant, boundary) {
-  var parts = (boundary || '04:00').split(':');
-  var bh = Number(parts[0]) || 0;
-  var bm = Number(parts[1]) || 0;
+  var hm = boundaryHM_(boundary);
+  var bh = hm.h;
+  var bm = hm.m;
   var h = Number(Utilities.formatDate(instant, TZ, 'H'));
   var m = Number(Utilities.formatDate(instant, TZ, 'm'));
   var shifted = new Date(instant.getTime());

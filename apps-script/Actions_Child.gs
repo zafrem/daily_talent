@@ -12,8 +12,9 @@ function asDateStr_(v) {
 }
 
 function deadlinePassed_(dateStr, hhmm) {
+  hhmm = hhmmStr_(hhmm);
   if (!hhmm) return false;
-  var deadline = new Date(dateStr + 'T' + String(hhmm) + ':00+09:00');
+  var deadline = new Date(dateStr + 'T' + hhmm + ':00+09:00');
   if (isNaN(deadline.getTime())) return false;
   return Date.now() > deadline.getTime();
 }
@@ -27,7 +28,7 @@ function serializeTask_(row) {
     title_en: String(row['제목_en'] || ''),
     category: String(row['카테고리'] || ''),
     talent: Number(row['달란트']) || 0,
-    deadline: String(row['마감시각'] || ''),
+    deadline: hhmmStr_(row['마감시각']),
     status: String(row['상태'] || STATUS.DAILY.PENDING),
     completedAt: row['완료시각_서버'] ? String(row['완료시각_서버']) : null
   };
@@ -116,7 +117,7 @@ function action_bootstrap(payload, body) {
 function publicSettings_(settings) {
   return {
     childName: settings['아이이름'] || '',
-    dayBoundary: settings['하루경계시각'] || '04:00',
+    dayBoundary: hhmmStr_(settings['하루경계시각']) || '04:00',
     readingBase: settingNum_(settings, '독서기본달란트', 1),
     readingPer100: settingNum_(settings, '독서100자당달란트', 10),
     readingDailyCap: settingNum_(settings, '독서일일상한', 30),
