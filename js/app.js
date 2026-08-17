@@ -103,6 +103,14 @@
 
   function onTabShown(id) {
     if (id === 'doodle') return initDoodle();
+    // Reading/Shop need bootstrap data (settings, balance). If the user opens
+    // them before boot resolves, show a skeleton; boot() re-invokes this.
+    if ((id === 'reading' || id === 'shop') && !state.boot) {
+      $('#view-' + id).innerHTML =
+        '<div class="card"><div class="skeleton sk-line"></div>' +
+        '<div class="skeleton sk-line" style="width:70%"></div></div>';
+      return;
+    }
     if (id === 'reading' && !state.loaded.reading) return loadReading();
     if (id === 'shop' && !state.loaded.shop) return loadShop();
     if (id === 'records' && !state.loaded.records) return loadRecords();
@@ -116,6 +124,9 @@
       state.prevBalance = data.balance;
       applyServerDefaults(data.settings);
       renderToday();
+      // A tab may have been opened while bootstrap was still in flight; now
+      // that boot data exists, (re)load whatever tab is active.
+      if (state.active !== 'today') onTabShown(state.active);
     }).catch(function (e) {
       $('#view-today').innerHTML = '<div class="card empty"><div class="em">😵</div>' +
         '<p>' + esc(errMsg(e)) + '</p>' +
