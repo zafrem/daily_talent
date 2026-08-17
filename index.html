@@ -1,0 +1,63 @@
+<!DOCTYPE html>
+<html lang="ko" data-theme="blue" data-mode="system">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, maximum-scale=1">
+  <meta name="theme-color" content="#1c50c9">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="apple-mobile-web-app-title" content="Daily Talent">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="apple-touch-icon" href="icons/icon-192.png">
+  <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="css/theme.css">
+  <link rel="stylesheet" href="css/app.css">
+  <title data-i18n="app.name">매일 달란트</title>
+</head>
+<body>
+  <div class="app">
+    <header class="appbar">
+      <span class="brand" data-i18n="app.name">매일 달란트</span>
+      <nav class="tabs-top" id="tabs-top" aria-label="sections"></nav>
+      <span class="spacer"></span>
+      <button class="icon-btn" id="btn-settings" data-i18n-aria="settings.title" aria-label="설정">⚙️</button>
+    </header>
+
+    <main>
+      <section id="view-today" class="view active" role="tabpanel"></section>
+      <section id="view-reading" class="view" role="tabpanel"></section>
+      <section id="view-doodle" class="view" role="tabpanel"></section>
+      <section id="view-shop" class="view" role="tabpanel"></section>
+      <section id="view-records" class="view" role="tabpanel"></section>
+    </main>
+
+    <nav class="tabbar" id="tabbar" role="tablist" aria-label="main"></nav>
+  </div>
+
+  <!-- Settings bottom sheet -->
+  <div class="sheet-backdrop" id="sheet-backdrop"></div>
+  <div class="sheet" id="settings-sheet" role="dialog" aria-modal="true">
+    <h3 data-i18n="settings.title">설정</h3>
+
+    <label class="field"><span data-i18n="settings.language">언어</span>
+      <div class="seg" id="seg-lang"></div>
+    </label>
+    <label class="field"><span data-i18n="settings.theme">색상 테마</span>
+      <div class="swatches" id="swatches"></div>
+    </label>
+    <label class="field"><span data-i18n="settings.mode">화면 모드</span>
+      <div class="seg" id="seg-mode"></div>
+    </label>
+    <button class="btn block secondary" id="btn-close-settings" data-i18n="common.close">닫기</button>
+  </div>
+
+  <div class="toast-wrap"><div class="toast" id="toast"></div></div>
+
+  <script src="config.js"></script>
+  <script src="js/i18n.js"></script>
+  <script src="js/theme.js"></script>
+  <script src="js/api.js"></script>
+  <script src="js/whiteboard.js"></script>
+  <script src="js/app.js"></script>
+</body>
+</html>

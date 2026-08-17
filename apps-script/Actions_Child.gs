@@ -1,0 +1,428 @@
+/**
+ * Actions_Child.gs — Handlers for the child PWA (§7.2).
+ * Each handler receives (payload, body) and returns a plain object (the `data`
+ * field). Throw AppError_ to produce an API error response.
+ */
+
+// ── helpers local to actions ──────────────────────────────────────────
+
+function asDateStr_(v) {
+  if (v instanceof Date) return fmtDate_(v);
+  return String(v || '');
+}
+
+function deadlinePassed_(dateStr, hhmm) {
+  if (!hhmm) return false;
+  var deadline = new Date(dateStr + 'T' + String(hhmm) + ':00+09:00');
+  if (isNaN(deadline.getTime())) return false;
+  return Date.now() > deadline.getTime();
+}
+
+/** Serialize a daily row for the client. */
+function serializeTask_(row) {
+  return {
+    instanceId: String(row['인스턴스id']),
+    templateId: String(row['템플릿id']),
+    title: String(row['제목'] || ''),
+    title_en: String(row['제목_en'] || ''),
+    category: String(row['카테고리'] || ''),
+    talent: Number(row['달란트']) || 0,
+    deadline: String(row['마감시각'] || ''),
+    status: String(row['상태'] || STATUS.DAILY.PENDING),
+    completedAt: row['완료시각_서버'] ? String(row['완료시각_서버']) : null
+  };
+}
+
+function todaysTasks_(dateStr) {
+  return readObjects_(SHEET.DAILY).filter(function (r) {
+    return asDateStr_(r['날짜']) === dateStr;
+  });
+}
+
+/** Sum of ledger 획득 amounts on a given logical date. */
+function earnedOnDate_(ledgerRows, dateStr, boundary) {
+  var sum = 0;
+  ledgerRows.forEach(function (r) {
+    if (String(r['구분']) !== STATUS.LEDGER.EARN) return;
+    var at = r['일시'] instanceof Date ? r['일시'] : new Date(r['일시']);
+    if (isNaN(at.getTime())) return;
+    if (logicalDate_(at, boundary) === dateStr) sum += Number(r['수량']) || 0;
+  });
+  return sum;
+}
+
+/** done / total (excluding 예외) for a date's daily rows. */
+function dayProgress_(dateStr) {
+  var rows = todaysTasks_(dateStr);
+  var total = 0, done = 0;
+  rows.forEach(function (r) {
+    var st = String(r['상태']);
+    if (st === STATUS.DAILY.EXCEPTION) return; // excluded from denominator (FR-604)
+    total++;
+    if (st === STATUS.DAILY.DONE) done++;
+  });
+  return { total: total, done: done };
+}
+
+// ── bootstrap ──────────────────────────────────────────────────────────
+
+function action_bootstrap(payload, body) {
+  var settings = readSettings_();
+  var boundary = settings['하루경계시각'] || '04:00';
+  var today = today_(settings);
+
+  // Self-heal: make sure today's rows exist even if the 04:00 trigger hasn't
+  // run yet (idempotent — respects FR-102). Locked so two concurrent bootstraps
+  // can't both create the rows.
+  withLock_(function () { ensureDailyTasks_(today, settings); });
+
+  var tasks = todaysTasks_(today).map(serializeTask_);
+  var ledger = readObjects_(SHEET.LEDGER);
+  var bal = 0;
+  ledger.forEach(function (r) { bal += Number(r['수량']) || 0; });
+
+  // today's mood
+  var mood = null;
+  readObjects_(SHEET.MOOD).forEach(function (r) {
+    if (asDateStr_(r['날짜']) === today) mood = { mood: String(r['기분']), note: String(r['메모'] || '') };
+  });
+
+  // last 3 logical days (including today)
+  var last3 = [];
+  for (var i = 0; i < 3; i++) {
+    var d = shiftDate_(today, -i);
+    var prog = dayProgress_(d);
+    last3.push({
+      date: d,
+      dow: isoDow_(new Date(d + 'T12:00:00+09:00')),
+      done: prog.done,
+      total: prog.total,
+      earned: earnedOnDate_(ledger, d, boundary)
+    });
+  }
+
+  return {
+    settings: publicSettings_(settings),
+    today: today,
+    tasks: tasks,
+    balance: bal,
+    mood: mood,
+    last3: last3,
+    streak: computeStreak_(settings)
+  };
+}
+
+/** Only expose settings the child UI needs — never dump the whole sheet. */
+function publicSettings_(settings) {
+  return {
+    childName: settings['아이이름'] || '',
+    dayBoundary: settings['하루경계시각'] || '04:00',
+    readingBase: settingNum_(settings, '독서기본달란트', 1),
+    readingPer100: settingNum_(settings, '독서100자당달란트', 10),
+    readingDailyCap: settingNum_(settings, '독서일일상한', 30),
+    doodleDailyCap: settingNum_(settings, '낙서일일상한', 10),
+    defaultLang: settings['기본언어'] || 'ko',
+    defaultTheme: settings['기본테마'] || 'blue',
+    streakBonus: settingNum_(settings, '연속달성보너스', 20)
+  };
+}
+
+// ── task.complete / uncomplete ─────────────────────────────────────────
+
+function action_taskComplete(payload) {
+  var settings = readSettings_();
+  var today = today_(settings);
+  var rows = readObjects_(SHEET.DAILY);
+  var row = find_(rows, function (r) { return String(r['인스턴스id']) === String(payload.instanceId); });
+  if (!row) throw new AppError_('NOT_FOUND', '할일을 찾지 못했어요');
+
+  var st = String(row['상태']);
+  if (st === STATUS.DAILY.DONE) {
+    return { instanceId: String(row['인스턴스id']), status: st, granted: 0, balance: balance_() };
+  }
+
+  var dateStr = asDateStr_(row['날짜']);
+  if (deadlinePassed_(dateStr, row['마감시각'])) {
+    row['상태'] = STATUS.DAILY.OVERDUE;
+    writeObjectRow_(SHEET.DAILY, row);
+    return { instanceId: String(row['인스턴스id']), status: STATUS.DAILY.OVERDUE, granted: 0, balance: balance_() };
+  }
+
+  var talent = Number(row['달란트']) || 0;
+  var now = isoNow_();
+  row['상태'] = STATUS.DAILY.DONE;
+  row['완료시각_서버'] = now;
+  row['완료시각_기기'] = payload.deviceTime || '';
+  writeObjectRow_(SHEET.DAILY, row);
+
+  if (talent > 0) {
+    ledgerAppend_({
+      kind: STATUS.LEDGER.EARN, source: STATUS.SOURCE.TASK,
+      reason: String(row['제목'] || ''), amount: talent, ref: String(row['인스턴스id'])
+    });
+  }
+
+  return {
+    instanceId: String(row['인스턴스id']),
+    status: STATUS.DAILY.DONE,
+    granted: talent,
+    balance: balance_(),
+    completedAt: now
+  };
+}
+
+function action_taskUncomplete(payload) {
+  var settings = readSettings_();
+  var today = today_(settings);
+  var rows = readObjects_(SHEET.DAILY);
+  var row = find_(rows, function (r) { return String(r['인스턴스id']) === String(payload.instanceId); });
+  if (!row) throw new AppError_('NOT_FOUND', '할일을 찾지 못했어요');
+
+  // Only today's completions may be undone (FR-105).
+  if (asDateStr_(row['날짜']) !== today) throw new AppError_('NOT_FOUND', '오늘 할일만 취소할 수 있어요');
+  if (String(row['상태']) !== STATUS.DAILY.DONE) {
+    return { instanceId: String(row['인스턴스id']), status: String(row['상태']), balance: balance_() };
+  }
+
+  var talent = Number(row['달란트']) || 0;
+  row['상태'] = STATUS.DAILY.PENDING;
+  row['완료시각_서버'] = '';
+  row['완료시각_기기'] = '';
+  writeObjectRow_(SHEET.DAILY, row);
+
+  if (talent > 0) {
+    ledgerAppend_({
+      kind: STATUS.LEDGER.CANCEL, source: STATUS.SOURCE.TASK,
+      reason: '완료 취소: ' + String(row['제목'] || ''), amount: -talent, ref: String(row['인스턴스id'])
+    });
+  }
+
+  return { instanceId: String(row['인스턴스id']), status: STATUS.DAILY.PENDING, balance: balance_() };
+}
+
+// ── mood ────────────────────────────────────────────────────────────────
+
+function action_moodSet(payload) {
+  var settings = readSettings_();
+  var today = today_(settings);
+  var valid = { '아주좋음': 1, '좋음': 1, '보통': 1, '안좋음': 1 };
+  if (!valid[payload.mood]) throw new AppError_('BAD_REQUEST', '기분 값이 올바르지 않아요');
+
+  var rows = readObjects_(SHEET.MOOD);
+  var row = find_(rows, function (r) { return asDateStr_(r['날짜']) === today; });
+  if (row) {
+    row['기분'] = payload.mood;
+    row['메모'] = payload.note || '';
+    writeObjectRow_(SHEET.MOOD, row);
+  } else {
+    appendObject_(SHEET.MOOD, { '날짜': today, '기분': payload.mood, '메모': payload.note || '' });
+  }
+  return { date: today, mood: payload.mood };
+}
+
+// ── reading ──────────────────────────────────────────────────────────────
+
+function action_readingCreate(payload) {
+  var settings = readSettings_();
+  var today = today_(settings);
+  var base = settingNum_(settings, '독서기본달란트', 1);
+  var per100 = settingNum_(settings, '독서100자당달란트', 10);
+  var cap = settingNum_(settings, '독서일일상한', 30);
+
+  var charCount = countChars_(payload.feedback);
+  var computed = base + Math.floor(charCount / 100) * per100;
+
+  // Apply daily cap (FR-204/205: record still saved even at/over cap).
+  var todayTotal = 0;
+  readObjects_(SHEET.READING).forEach(function (r) {
+    if (asDateStr_(r['날짜']) === today) todayTotal += Number(r['지급달란트']) || 0;
+  });
+  var granted = computed;
+  if (cap > 0) granted = Math.max(0, Math.min(computed, cap - todayTotal));
+
+  var recordId = uuid_();
+  appendObject_(SHEET.READING, {
+    '기록id': recordId, '일시': isoNow_(), '날짜': today,
+    '책제목': payload.title || '', '저자': payload.author || '',
+    '페이지': payload.pages || '', '피드백': payload.feedback || '',
+    '글자수': charCount, '지급달란트': granted
+  });
+
+  if (granted > 0) {
+    ledgerAppend_({
+      kind: STATUS.LEDGER.EARN, source: STATUS.SOURCE.READING,
+      reason: '독서: ' + (payload.title || ''), amount: granted, ref: recordId
+    });
+  }
+
+  return {
+    recordId: recordId,
+    charCount: charCount,
+    granted: granted,
+    dailyTotal: todayTotal + granted,
+    dailyCap: cap,
+    balance: balance_()
+  };
+}
+
+function action_readingList(payload) {
+  var limit = payload.limit || 30;
+  var rows = readObjects_(SHEET.READING);
+  var items = rows.map(function (r) {
+    return {
+      recordId: String(r['기록id']),
+      at: String(r['일시']),
+      date: asDateStr_(r['날짜']),
+      title: String(r['책제목'] || ''),
+      author: String(r['저자'] || ''),
+      pages: String(r['페이지'] || ''),
+      feedback: String(r['피드백'] || ''),
+      charCount: Number(r['글자수']) || 0,
+      granted: Number(r['지급달란트']) || 0
+    };
+  }).reverse().slice(0, limit);
+  return { items: items };
+}
+
+// ── shop ─────────────────────────────────────────────────────────────────
+
+function action_shopList() {
+  var bal = balance_();
+  var items = readObjects_(SHEET.SHOP)
+    .filter(function (r) { return r['활성'] === true || String(r['활성']).toUpperCase() === 'TRUE'; })
+    .map(function (r) {
+      var price = Number(r['가격']) || 0;
+      var stock = Number(r['재고']);
+      var soldOut = stock === 0;
+      return {
+        id: String(r['상품id']),
+        name: String(r['상품명'] || ''),
+        name_en: String(r['상품명_en'] || ''),
+        price: price,
+        stock: stock,
+        soldOut: soldOut,
+        affordable: !soldOut && bal >= price,
+        shortfall: Math.max(0, price - bal)
+      };
+    });
+  return { balance: bal, items: items };
+}
+
+function action_shopPurchase(payload) {
+  var rows = readObjects_(SHEET.SHOP);
+  var row = find_(rows, function (r) { return String(r['상품id']) === String(payload.productId); });
+  var active = row && (row['활성'] === true || String(row['활성']).toUpperCase() === 'TRUE');
+  if (!row || !active) throw new AppError_('NOT_FOUND', '상품을 찾지 못했어요');
+
+  var stock = Number(row['재고']);
+  if (stock === 0) throw new AppError_('OUT_OF_STOCK', '이 상품은 다 팔렸어요');
+
+  var price = Number(row['가격']) || 0;
+  var bal = balance_();
+  if (bal < price) throw new AppError_('INSUFFICIENT_BALANCE', '달란트가 부족해요');
+
+  var purchaseId = uuid_();
+  ledgerAppend_({
+    kind: STATUS.LEDGER.SPEND, source: STATUS.SOURCE.SHOP,
+    reason: '구매: ' + String(row['상품명'] || ''), amount: -price, ref: purchaseId
+  });
+  appendObject_(SHEET.PURCHASE, {
+    '구매id': purchaseId, '일시': isoNow_(), '상품id': String(row['상품id']),
+    '상품명': String(row['상품명'] || ''), '가격': price,
+    '상태': STATUS.PURCHASE.PENDING, '부모메모': ''
+  });
+
+  if (stock > 0) { // -1 means unlimited
+    row['재고'] = stock - 1;
+    writeObjectRow_(SHEET.SHOP, row);
+  }
+
+  return { purchaseId: purchaseId, balance: bal - price };
+}
+
+// ── doodle ───────────────────────────────────────────────────────────────
+
+function action_doodleSave(payload) {
+  var settings = readSettings_();
+  var today = today_(settings);
+  var cap = settingNum_(settings, '낙서일일상한', 10);
+
+  var todayCount = 0;
+  readObjects_(SHEET.DOODLE).forEach(function (r) {
+    if (asDateStr_(r['날짜']) === today) todayCount++;
+  });
+  if (cap > 0 && todayCount >= cap) throw new AppError_('DAILY_LIMIT_REACHED', '오늘은 낙서를 다 저장했어요');
+
+  var b64 = String(payload.imageBase64 || '').replace(/^data:image\/\w+;base64,/, '');
+  if (!b64) throw new AppError_('BAD_REQUEST', '그림이 비어 있어요');
+  var bytes = Utilities.base64Decode(b64);
+  if (bytes.length > 300 * 1024) throw new AppError_('PAYLOAD_TOO_LARGE', '그림이 너무 커요');
+
+  var doodleId = uuid_();
+  var blob = Utilities.newBlob(bytes, 'image/png', doodleId + '.png');
+  var fileId = saveDoodleFile_(blob, doodleId + '.png');
+
+  appendObject_(SHEET.DOODLE, {
+    '낙서id': doodleId, '일시': isoNow_(), '날짜': today,
+    '제목': payload.title || '', '파일id': fileId, '크기': bytes.length
+  });
+
+  return { doodleId: doodleId, size: bytes.length, dailyTotal: todayCount + 1, dailyCap: cap };
+}
+
+function action_doodleList(payload) {
+  var limit = Math.min(payload.limit || 20, 40);
+  var rows = readObjects_(SHEET.DOODLE).reverse().slice(0, limit);
+  var items = rows.map(function (r) {
+    return {
+      doodleId: String(r['낙서id']),
+      at: String(r['일시']),
+      date: asDateStr_(r['날짜']),
+      title: String(r['제목'] || ''),
+      size: Number(r['크기']) || 0,
+      dataUrl: payload.withImages === false ? null : doodleDataUrl_(String(r['파일id']))
+    };
+  });
+  return { items: items };
+}
+
+// ── exception ────────────────────────────────────────────────────────────
+
+function action_exceptionRequest(payload) {
+  if (!payload.date) throw new AppError_('BAD_REQUEST', '날짜를 골라주세요');
+  var requestId = uuid_();
+  appendObject_(SHEET.EXCEPTION, {
+    '요청id': requestId, '요청일시': isoNow_(), '대상날짜': payload.date,
+    '사유': payload.reason || '', '상태': STATUS.EXCEPTION.PENDING, '부모메모': ''
+  });
+  return { requestId: requestId, status: STATUS.EXCEPTION.PENDING };
+}
+
+function action_exceptionList(payload) {
+  var limit = payload.limit || 30;
+  var items = readObjects_(SHEET.EXCEPTION).map(function (r) {
+    return {
+      requestId: String(r['요청id']),
+      at: String(r['요청일시']),
+      date: asDateStr_(r['대상날짜']),
+      reason: String(r['사유'] || ''),
+      status: String(r['상태'] || STATUS.EXCEPTION.PENDING),
+      parentNote: String(r['부모메모'] || '')
+    };
+  }).reverse().slice(0, limit);
+  return { items: items };
+}
+
+// ── small utilities ──────────────────────────────────────────────────────
+
+function find_(arr, pred) {
+  for (var i = 0; i < arr.length; i++) if (pred(arr[i])) return arr[i];
+  return null;
+}
+
+/** Shift a yyyy-MM-dd string by n days (KST-safe). */
+function shiftDate_(dateStr, n) {
+  var d = new Date(dateStr + 'T12:00:00+09:00');
+  d = new Date(d.getTime() + n * 24 * 60 * 60 * 1000);
+  return Utilities.formatDate(d, TZ, 'yyyy-MM-dd');
+}

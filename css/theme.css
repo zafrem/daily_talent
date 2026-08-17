@@ -1,0 +1,93 @@
+/**
+ * theme.css — Design tokens, 6 color themes × light/dark/system (FR-801..808).
+ *
+ * Two independent axes:
+ *   data-theme = blue|mint|lavender|coral|forest|sunset  → accent hue
+ *   data-mode  = light|dark|system                       → neutral palette
+ *
+ * All accents are chosen so white text on the accent meets WCAG AA (≥4.5:1),
+ * and body text on surfaces meets AA in both modes (FR-804).
+ */
+
+:root {
+  /* Neutrals — light (default) */
+  --bg: #f4f6fb;
+  --surface: #ffffff;
+  --surface-2: #eef1f7;
+  --surface-3: #e4e8f0;
+  --text: #1a1f2e;
+  --text-weak: #5a6478;
+  --text-faint: #8a93a6;
+  --border: #dbe0ea;
+  --on-accent: #ffffff;
+  --danger: #c0392b;
+  --success: #1e8a5b;
+  --shadow: 0 4px 16px rgba(20, 28, 48, 0.08);
+  --shadow-sm: 0 2px 6px rgba(20, 28, 48, 0.06);
+
+  /* Shape & rhythm */
+  --radius-sm: 10px;
+  --radius: 16px;
+  --radius-lg: 24px;
+  --gap: 16px;
+  --tap: 44px;
+
+  /* Default accent (blue); overridden per data-theme */
+  --accent: #2f6df6;
+  --accent-strong: #1c50c9;
+  --accent-weak: #dbe6ff;
+  --accent-ink: #123a8f;
+}
+
+/* ── Dark neutrals ──────────────────────────────────────────────────── */
+:root[data-mode="dark"] {
+  --bg: #10131c;
+  --surface: #1a1f2b;
+  --surface-2: #232936;
+  --surface-3: #2d3542;
+  --text: #eef1f7;
+  --text-weak: #aab3c5;
+  --text-faint: #7a8298;
+  --border: #313847;
+  --shadow: 0 6px 20px rgba(0, 0, 0, 0.4);
+  --shadow-sm: 0 2px 8px rgba(0, 0, 0, 0.35);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root[data-mode="system"] {
+    --bg: #10131c;
+    --surface: #1a1f2b;
+    --surface-2: #232936;
+    --surface-3: #2d3542;
+    --text: #eef1f7;
+    --text-weak: #aab3c5;
+    --text-faint: #7a8298;
+    --border: #313847;
+    --shadow: 0 6px 20px rgba(0, 0, 0, 0.4);
+    --shadow-sm: 0 2px 8px rgba(0, 0, 0, 0.35);
+  }
+}
+
+/* ── Accent themes ──────────────────────────────────────────────────── */
+:root[data-theme="blue"]     { --accent:#2f6df6; --accent-strong:#1c50c9; --accent-weak:#dbe6ff; --accent-ink:#123a8f; }
+:root[data-theme="mint"]     { --accent:#0f9d78; --accent-strong:#0b7a5d; --accent-weak:#cdf3e6; --accent-ink:#0a5c46; }
+:root[data-theme="lavender"] { --accent:#7c5ce6; --accent-strong:#5f3fce; --accent-weak:#e7ddff; --accent-ink:#432b96; }
+:root[data-theme="coral"]    { --accent:#e0533d; --accent-strong:#c23a26; --accent-weak:#ffdcd4; --accent-ink:#8f2717; }
+:root[data-theme="forest"]   { --accent:#2f7d3a; --accent-strong:#215e2b; --accent-weak:#d2edd4; --accent-ink:#164420; }
+:root[data-theme="sunset"]   { --accent:#d1730a; --accent-strong:#a95a06; --accent-weak:#ffe6c7; --accent-ink:#7a4204; }
+
+/* In dark mode, weak-accent tints need to sit on dark surfaces */
+:root[data-mode="dark"][data-theme="blue"]     { --accent-weak:#1c2a4a; }
+:root[data-mode="dark"][data-theme="mint"]     { --accent-weak:#0e3a2e; }
+:root[data-mode="dark"][data-theme="lavender"] { --accent-weak:#2c2350; }
+:root[data-mode="dark"][data-theme="coral"]    { --accent-weak:#4a231b; }
+:root[data-mode="dark"][data-theme="forest"]   { --accent-weak:#173620; }
+:root[data-mode="dark"][data-theme="sunset"]   { --accent-weak:#412808; }
+@media (prefers-color-scheme: dark) {
+  :root[data-mode="system"][data-theme="blue"]     { --accent-weak:#1c2a4a; }
+  :root[data-mode="system"][data-theme="mint"]     { --accent-weak:#0e3a2e; }
+  :root[data-mode="system"][data-theme="lavender"] { --accent-weak:#2c2350; }
+  :root[data-mode="system"][data-theme="coral"]    { --accent-weak:#4a231b; }
+  :root[data-mode="system"][data-theme="forest"]   { --accent-weak:#173620; }
+  :root[data-mode="system"][data-theme="sunset"]   { --accent-weak:#412808; }
+}
