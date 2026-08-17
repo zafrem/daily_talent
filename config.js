@@ -8,7 +8,7 @@
  */
 window.DT_CONFIG = {
   // Apps Script Web App /exec URL:
-  apiUrl: 'PASTE_YOUR_WEB_APP_EXEC_URL_HERE',
+  apiUrl: 'https://script.google.com/macros/s/AKfycbyvHpwPF4mtYit_Z0mWRuRpBt9y-lSkAN4ED6peHpAFgoELrylDe4k8LGlWwshKb_Kn/exec',
   // Must match the SHARED_SECRET Script Property:
-  secret: 'PASTE_YOUR_SHARED_SECRET_HERE'
+  secret: '1BKBcRmf_kc3ib2OoPrpHqWZHumlF28HxErn1mE8j3cw'
 };
