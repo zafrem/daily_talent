@@ -33,9 +33,17 @@
  * is still authoritative for the *reward* (never trusts a client-supplied
  * amount).
  *
- * Reward shape (FR: "연속 정답일수록 올라가고 하루 통합 상한 50"):
- *   reward(streak) = ceil(streak / 2), reading+essay share one combined
- *   daily earn cap (영어일일상한). A wrong answer resets the streak to 0.
+ * Reward shape (FR: "연속 정답일수록 올라가고 하루 통합 상한 50, 마지막 문제가
+ * 제일 크게"): reward(streak) is a lookup table (ENGLISH_REWARD_BY_STREAK)
+ * tuned so a perfect streak across a full 30-problem cram day (Mon/Tue/Wed/
+ * Thu) never hits a dead zone AND peaks on the very last problem: 1pt for
+ * the 1st-19th correct answer, 2pt for the 20th-25th, 3pt for the 26th-27th,
+ * 4pt for the 28th-29th, and 5pt (the biggest single reward) for the 30th —
+ * summing to exactly the 50-point daily cap. Reading+essay share one
+ * combined daily earn cap (영어일일상한). A wrong answer resets the streak to
+ * 0. If the max daily item count or the cap ever change, ENGLISH_REWARD_BY_
+ * STREAK should be re-tuned to match (see the reward-formula discussion in
+ * chat for how it was picked).
  */
 
 var ENGLISH_SETS = {
@@ -206,9 +214,22 @@ var ENGLISH_SCHEDULE = [
   { reading: 0, essay: 30 }   // Thu — 에세이 시험일
 ];
 
-/** Reward for the Nth consecutive correct answer: 1,1,2,2,3,3,4,4,5,5,... */
+/**
+ * Reward for the Nth consecutive correct answer today. Ramps up slowly and
+ * peaks on the very last problem of a full 30-item day, summing to exactly
+ * 50 across a perfect streak (see the file header for the reasoning).
+ */
+var ENGLISH_REWARD_BY_STREAK = [
+  1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, // 1st-19th
+  2, 2, 2, 2, 2, 2,                                        // 20th-25th
+  3, 3,                                                     // 26th-27th
+  4, 4,                                                     // 28th-29th
+  5                                                          // 30th
+];
+
 function englishStreakReward_(streak) {
-  return Math.ceil(streak / 2);
+  var idx = Math.min(Math.max(streak, 1), ENGLISH_REWARD_BY_STREAK.length) - 1;
+  return ENGLISH_REWARD_BY_STREAK[idx];
 }
 
 /** Which week (WeekN/EssayN) and schedule phase apply to a given logical date. */
