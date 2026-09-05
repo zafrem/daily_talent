@@ -11,6 +11,12 @@ function asDateStr_(v) {
   return String(v || '');
 }
 
+/** Ledger timestamp for a completion: real now for today, else the task day's
+ *  noon so a past check-off is attributed to its own logical date. */
+function ledgerAt_(dateStr, today) {
+  return dateStr === today ? isoNow_() : dateStr + 'T12:00:00+09:00';
+}
+
 function deadlinePassed_(dateStr, hhmm) {
   hhmm = hhmmStr_(hhmm);
   if (!hhmm) return false;
@@ -124,8 +130,72 @@ function publicSettings_(settings) {
     doodleDailyCap: settingNum_(settings, '낙서일일상한', 10),
     defaultLang: settings['기본언어'] || 'ko',
     defaultTheme: settings['기본테마'] || 'blue',
-    streakBonus: settingNum_(settings, '연속달성보너스', 20)
+    streakBonus: settingNum_(settings, '연속달성보너스', 20),
+    englishDailyCount: settingNum_(settings, '영어일일문제수', 10),
+    englishDailyCap: settingNum_(settings, '영어일일상한', 30),
+    englishMasteryCount: settingNum_(settings, '영어마스터정답수', 5)
   };
+}
+
+// ── day.load (date navigation: review yesterday / plan tomorrow) ─────────
+
+/**
+ * Load one logical day's tasks. Past/today read the materialized rows; future
+ * dates return a non-persisted preview built from templates so the child can
+ * plan ahead. Only today is editable (FR: no completing other days).
+ */
+function action_dayLoad(payload) {
+  var settings = readSettings_();
+  var today = today_(settings);
+  var boundary = settings['하루경계시각'] || '04:00';
+  var date = String(payload.date || '').slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) throw new AppError_('BAD_REQUEST', '날짜 형식이 올바르지 않아요');
+
+  var isToday = date === today;
+  var isFuture = date > today;
+  var tasks, mood = null;
+
+  if (isFuture) {
+    tasks = previewTasks_(date);
+  } else {
+    if (isToday) withLock_(function () { ensureDailyTasks_(date, settings); });
+    tasks = todaysTasks_(date).map(serializeTask_);
+    readObjects_(SHEET.MOOD).forEach(function (r) {
+      if (asDateStr_(r['날짜']) === date) mood = { mood: String(r['기분']), note: String(r['메모'] || '') };
+    });
+  }
+
+  return {
+    date: date,
+    isToday: isToday,
+    isFuture: isFuture,
+    isPast: date < today,
+    editable: !isFuture,        // today + past: checkable; future: view-only
+    moodEditable: isToday,      // mood is "today's feeling" only
+    dow: isoDow_(new Date(date + 'T12:00:00+09:00')),
+    tasks: tasks,
+    mood: mood,
+    earned: earnedOnDate_(readObjects_(SHEET.LEDGER), date, boundary)
+  };
+}
+
+/** Non-persisted preview rows from active templates matching a date's weekday. */
+function previewTasks_(dateStr) {
+  var dow = isoDow_(new Date(dateStr + 'T12:00:00+09:00'));
+  var out = [];
+  readObjects_(SHEET.TEMPLATES).forEach(function (t) {
+    var active = t['활성'] === true || String(t['활성']).toUpperCase() === 'TRUE';
+    if (!active) return;
+    if (String(t['요일규칙'] || '').indexOf(String(dow)) === -1) return;
+    var tid = String(t['템플릿id']);
+    out.push(serializeTask_({
+      '인스턴스id': dateStr + '-' + tid, '템플릿id': tid,
+      '제목': t['제목'], '제목_en': t['제목_en'], '카테고리': t['카테고리'],
+      '달란트': t['달란트'], '마감시각': t['마감시각'],
+      '상태': STATUS.DAILY.PENDING, '완료시각_서버': ''
+    }));
+  });
+  return out;
 }
 
 // ── task.complete / uncomplete ─────────────────────────────────────────
@@ -137,18 +207,18 @@ function action_taskComplete(payload) {
   var row = find_(rows, function (r) { return String(r['인스턴스id']) === String(payload.instanceId); });
   if (!row) throw new AppError_('NOT_FOUND', '할일을 찾지 못했어요');
 
+  var dateStr = asDateStr_(row['날짜']);
+  // Future tasks are view-only — they can't be checked off ahead of time.
+  if (dateStr > today) throw new AppError_('FORBIDDEN', '아직 하지 않은 날의 할일이에요');
+
   var st = String(row['상태']);
   if (st === STATUS.DAILY.DONE) {
     return { instanceId: String(row['인스턴스id']), status: st, granted: 0, balance: balance_() };
   }
 
-  var dateStr = asDateStr_(row['날짜']);
-  if (deadlinePassed_(dateStr, row['마감시각'])) {
-    row['상태'] = STATUS.DAILY.OVERDUE;
-    writeObjectRow_(SHEET.DAILY, row);
-    return { instanceId: String(row['인스턴스id']), status: STATUS.DAILY.OVERDUE, granted: 0, balance: balance_() };
-  }
-
+  // Deadline is informational only (for notifications) — it never blocks
+  // completion or withholds talent. Completing always earns. Past days may be
+  // checked off later; the earn is dated to the task's own day.
   var talent = Number(row['달란트']) || 0;
   var now = isoNow_();
   row['상태'] = STATUS.DAILY.DONE;
@@ -159,7 +229,8 @@ function action_taskComplete(payload) {
   if (talent > 0) {
     ledgerAppend_({
       kind: STATUS.LEDGER.EARN, source: STATUS.SOURCE.TASK,
-      reason: String(row['제목'] || ''), amount: talent, ref: String(row['인스턴스id'])
+      reason: String(row['제목'] || ''), amount: talent, ref: String(row['인스턴스id']),
+      at: ledgerAt_(dateStr, today)
     });
   }
 
@@ -179,8 +250,9 @@ function action_taskUncomplete(payload) {
   var row = find_(rows, function (r) { return String(r['인스턴스id']) === String(payload.instanceId); });
   if (!row) throw new AppError_('NOT_FOUND', '할일을 찾지 못했어요');
 
-  // Only today's completions may be undone (FR-105).
-  if (asDateStr_(row['날짜']) !== today) throw new AppError_('NOT_FOUND', '오늘 할일만 취소할 수 있어요');
+  // Today or past completions may be undone; future days are view-only.
+  var dateStr = asDateStr_(row['날짜']);
+  if (dateStr > today) throw new AppError_('FORBIDDEN', '아직 하지 않은 날의 할일이에요');
   if (String(row['상태']) !== STATUS.DAILY.DONE) {
     return { instanceId: String(row['인스턴스id']), status: String(row['상태']), balance: balance_() };
   }
@@ -194,7 +266,8 @@ function action_taskUncomplete(payload) {
   if (talent > 0) {
     ledgerAppend_({
       kind: STATUS.LEDGER.CANCEL, source: STATUS.SOURCE.TASK,
-      reason: '완료 취소: ' + String(row['제목'] || ''), amount: -talent, ref: String(row['인스턴스id'])
+      reason: '완료 취소: ' + String(row['제목'] || ''), amount: -talent, ref: String(row['인스턴스id']),
+      at: ledgerAt_(dateStr, today)
     });
   }
 

@@ -3,7 +3,7 @@
  * (POST to Apps Script) are never cached, and the /admin/ path is explicitly
  * excluded from the fetch handler.
  */
-var CACHE = 'daily-talent-shell-v1';
+var CACHE = 'daily-talent-shell-v3';
 var SHELL = [
   './',
   './index.html',

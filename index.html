@@ -27,7 +27,7 @@
     <main>
       <section id="view-today" class="view active" role="tabpanel"></section>
       <section id="view-reading" class="view" role="tabpanel"></section>
-      <section id="view-doodle" class="view" role="tabpanel"></section>
+      <section id="view-english" class="view" role="tabpanel"></section>
       <section id="view-shop" class="view" role="tabpanel"></section>
       <section id="view-records" class="view" role="tabpanel"></section>
     </main>
@@ -40,15 +40,16 @@
   <div class="sheet" id="settings-sheet" role="dialog" aria-modal="true">
     <h3 data-i18n="settings.title">설정</h3>
 
-    <label class="field"><span data-i18n="settings.language">언어</span>
+    <div class="field"><span data-i18n="settings.language">언어</span>
       <div class="seg" id="seg-lang"></div>
-    </label>
-    <label class="field"><span data-i18n="settings.theme">색상 테마</span>
+    </div>
+    <div class="field"><span data-i18n="settings.theme">색상 테마</span>
       <div class="swatches" id="swatches"></div>
-    </label>
-    <label class="field"><span data-i18n="settings.mode">화면 모드</span>
+    </div>
+    <div class="field"><span data-i18n="settings.mode">화면 모드</span>
       <div class="seg" id="seg-mode"></div>
-    </label>
+    </div>
+    <div id="install-slot"></div>
     <button class="btn block secondary" id="btn-close-settings" data-i18n="common.close">닫기</button>
   </div>
 

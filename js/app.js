@@ -10,7 +10,7 @@
   var TABS = [
     { id: 'today',   ico: '📋', key: 'tab.today' },
     { id: 'reading', ico: '📖', key: 'tab.reading' },
-    { id: 'doodle',  ico: '🎨', key: 'tab.doodle' },
+    { id: 'english', ico: '🔤', key: 'tab.english' },
     { id: 'shop',    ico: '🛍️', key: 'tab.shop' },
     { id: 'records', ico: '📊', key: 'tab.records' }
   ];
@@ -20,17 +20,20 @@
     { key: '보통',     emo: '😐', i18n: 'mood.ok' },
     { key: '안좋음',   emo: '😞', i18n: 'mood.sad' }
   ];
-  var DOODLE_COLORS = ['#1a1f2e', '#e0533d', '#d1730a', '#f2c200', '#2f7d3a', '#2f6df6', '#7c5ce6', '#ffffff'];
 
   var state = {
     boot: null,
     active: 'today',
+    viewDate: null,         // Today view's currently shown logical date
+    day: null,              // day.load payload when viewing a non-today date
     busyTaskId: null,
     prevBalance: 0,
     loaded: {},           // tab → true once fetched
     cache: {},            // tab data caches
-    wb: null,             // whiteboard controller
-    wbColor: DOODLE_COLORS[0]
+    wordBank: null,       // { byId, bySet } loaded once from study/english/word_bank.json
+    english: null,        // english.dayLoad payload
+    englishBusy: null,    // wordId currently being submitted
+    installPrompt: null   // stashed beforeinstallprompt event (Android/desktop)
   };
 
   // ── helpers ────────────────────────────────────────────────────────
@@ -87,10 +90,6 @@
   }
 
   function switchTab(id) {
-    // Warn on leaving the doodle with unsaved work (FR-512).
-    if (state.active === 'doodle' && id !== 'doodle' && state.wb && state.wb.isDirty()) {
-      if (!confirm(t('doodle.leaveConfirm'))) return;
-    }
     state.active = id;
     document.querySelectorAll('.view').forEach(function (v) { v.classList.remove('active'); });
     $('#view-' + id).classList.add('active');
@@ -102,7 +101,7 @@
   }
 
   function onTabShown(id) {
-    if (id === 'doodle') return initDoodle();
+    if (id === 'english') return initEnglish();
     // Reading/Shop need bootstrap data (settings, balance). If the user opens
     // them before boot resolves, show a skeleton; boot() re-invokes this.
     if ((id === 'reading' || id === 'shop') && !state.boot) {
@@ -121,6 +120,7 @@
     renderTodaySkeleton();
     api('bootstrap', {}).then(function (data) {
       state.boot = data;
+      state.viewDate = data.today;
       state.prevBalance = data.balance;
       applyServerDefaults(data.settings);
       renderToday();
@@ -142,93 +142,192 @@
       '<div class="skeleton sk-card"></div><div class="skeleton sk-card"></div>';
   }
 
+  // ── date navigation (review yesterday / plan tomorrow) ─────────────────
+  function addDays(dateStr, n) {
+    var d = new Date(dateStr + 'T12:00:00Z');
+    d.setUTCDate(d.getUTCDate() + n);
+    return d.toISOString().slice(0, 10);
+  }
+  function goToDate(dateStr) {
+    if (!state.boot) return;
+    state.viewDate = dateStr;
+    if (dateStr === state.boot.today) { state.day = null; renderToday(); return; }
+    state.day = null;              // triggers skeleton body while loading
+    renderToday();
+    api('day.load', { date: dateStr }).then(function (d) {
+      if (state.viewDate !== dateStr) return; // user navigated away
+      state.day = d; renderToday();
+    }).catch(function (e) {
+      toast(errMsg(e)); state.viewDate = state.boot.today; state.day = null; renderToday();
+    });
+  }
+  function shiftViewDay(n) { goToDate(addDays(state.viewDate, n)); }
+
+  function dayNavHtml() {
+    var d = state.viewDate;
+    var label = DT.i18n.fmtDate(d, { weekday: 'long', month: 'long', day: 'numeric' });
+    var badge = d === state.boot.today
+      ? '<span class="daynav-badge today" data-i18n="today.badge.today">' + t('today.badge.today') + '</span>'
+      : (d > state.boot.today
+          ? '<span class="daynav-badge plan" data-i18n="today.badge.plan">' + t('today.badge.plan') + '</span>'
+          : '<span class="daynav-badge past" data-i18n="today.badge.past">' + t('today.badge.past') + '</span>');
+    return '<div class="daynav">' +
+      '<button class="daynav-btn" id="day-prev" aria-label="' + esc(t('today.nav.prev')) + '">‹</button>' +
+      '<div class="daynav-label">' + esc(label) + badge + '</div>' +
+      '<button class="daynav-btn" id="day-next" aria-label="' + esc(t('today.nav.next')) + '">›</button>' +
+      '</div>';
+  }
+
   function renderToday() {
+    if (!state.boot) { renderTodaySkeleton(); return; }
     var b = state.boot, s = b.settings;
-    var tasks = b.tasks || [];
+    var viewingToday = state.viewDate === b.today;
+
+    // Body still loading for a non-today date.
+    if (!viewingToday && !state.day) {
+      $('#view-today').innerHTML = dayNavHtml() +
+        '<div class="skeleton sk-card"></div><div class="skeleton sk-card"></div>';
+      wireDayNav();
+      return;
+    }
+
+    var view = viewingToday
+      ? { date: b.today, tasks: b.tasks || [], mood: b.mood, editable: true, isFuture: false }
+      : state.day;
+    var tasks = view.tasks || [];
+    var editable = !!view.editable;        // tasks: today + past
+    var moodEditable = viewingToday;       // mood is "today's feeling" only
+
     var allDone = tasks.length > 0 && tasks.every(function (x) {
       return x.status === '완료' || x.status === '예외';
     }) && tasks.some(function (x) { return x.status === '완료'; });
-    var todayEarned = tasks.filter(function (x) { return x.status === '완료'; })
-      .reduce(function (a, x) { return a + x.talent; }, 0);
+    var dayEarned = viewingToday
+      ? tasks.filter(function (x) { return x.status === '완료'; }).reduce(function (a, x) { return a + x.talent; }, 0)
+      : (view.earned || 0);
 
-    var hello = s.childName ? t('today.hello', { name: esc(s.childName) }) : t('today.hello.noname');
-    var dateLabel = DT.i18n.fmtDate(b.today, { weekday: 'long', month: 'long', day: 'numeric' });
-
-    var streakHtml = b.streak > 0
-      ? '<div class="streak-badge">🔥 ' + t('today.streak', { n: b.streak }) + '</div>' : '';
-
-    var header =
-      '<div class="card hero">' +
-        '<div class="greet"><div class="date">' + esc(dateLabel) + '</div>' +
-          '<div class="hello">' + hello + '</div>' + streakHtml + '</div>' +
-        '<div class="balance"><div class="num" id="bal-num">' + DT.i18n.fmtNum(b.balance) + '</div>' +
-          '<div class="label" data-i18n="today.balance">' + t('today.balance') + '</div></div>' +
-      '</div>';
+    var header;
+    if (viewingToday) {
+      var hello = s.childName ? t('today.hello', { name: esc(s.childName) }) : t('today.hello.noname');
+      var streakHtml = b.streak > 0
+        ? '<div class="streak-badge">🔥 ' + t('today.streak', { n: b.streak }) + '</div>' : '';
+      header =
+        '<div class="card hero">' +
+          '<div class="greet"><div class="hello">' + hello + '</div>' + streakHtml + '</div>' +
+          '<div class="balance"><div class="num" id="bal-num">' + DT.i18n.fmtNum(b.balance) + '</div>' +
+            '<div class="label" data-i18n="today.balance">' + t('today.balance') + '</div></div>' +
+        '</div>';
+    } else {
+      // Lighter summary for other days: that day's earned + a read-only note.
+      var note = view.isFuture ? t('today.plan.note') : t('today.past.note');
+      header =
+        '<div class="card hero readonly">' +
+          '<div class="greet"><div class="hello">' + esc(note) + '</div></div>' +
+          '<div class="balance"><div class="num">+' + DT.i18n.fmtNum(dayEarned) + '</div>' +
+            '<div class="label" data-i18n="today.dayEarned">' + t('today.dayEarned') + '</div></div>' +
+        '</div>';
+    }
 
     var mood =
       '<div class="card"><div class="field"><span data-i18n="today.mood.title">' + t('today.mood.title') + '</span></div>' +
-      '<div class="mood-row">' + MOODS.map(function (m) {
-        var on = b.mood && b.mood.mood === m.key;
-        return '<button data-mood="' + m.key + '" aria-pressed="' + (!!on) + '">' +
+      '<div class="mood-row' + (moodEditable ? '' : ' readonly') + '">' + MOODS.map(function (m) {
+        var on = view.mood && view.mood.mood === m.key;
+        return '<button data-mood="' + m.key + '" aria-pressed="' + (!!on) + '"' + (moodEditable ? '' : ' disabled') + '>' +
           '<span class="emo">' + m.emo + '</span><span>' + t(m.i18n) + '</span></button>';
       }).join('') + '</div></div>';
 
     var taskArea;
     if (tasks.length === 0) {
       taskArea = '<div class="card empty"><div class="em">🌈</div><p data-i18n="today.empty">' + t('today.empty') + '</p></div>';
-    } else if (allDone) {
+    } else if (viewingToday && allDone) {
       taskArea = '<div class="card celebrate"><div class="big">🎉</div>' +
         '<div class="msg">' + t('today.alldone.title') + '</div>' +
-        '<div class="sum">' + t('today.alldone.sum', { n: DT.i18n.fmtNum(todayEarned) }) + '</div></div>';
+        '<div class="sum">' + t('today.alldone.sum', { n: DT.i18n.fmtNum(dayEarned) }) + '</div></div>';
     } else {
-      taskArea = '<div class="card"><div class="field"><span data-i18n="today.tasks.title">' + t('today.tasks.title') + '</span></div>' +
-        tasks.map(taskHtml).join('') + '</div>';
+      var title = view.isFuture ? t('today.plan.title') : t('today.tasks.title');
+      taskArea = '<div class="card"><div class="field"><span>' + esc(title) + '</span></div>' +
+        tasks.map(function (x) { return taskHtml(x, editable); }).join('') + '</div>';
     }
 
-    var readingCta =
-      '<button class="cta" id="cta-reading"><div class="t" data-i18n="today.reading.title">' + t('today.reading.title') + '</div>' +
-      '<div class="d">' + t('today.reading.desc') + '</div></button>';
-
-    var recent =
-      '<div class="card"><div class="field"><span data-i18n="today.recent.title">' + t('today.recent.title') + '</span></div>' +
-      '<div class="recent3">' + (b.last3 || []).slice().map(function (d) {
-        return '<div class="d"><div class="dow">' + t('weekday.' + d.dow) + '</div>' +
-          '<div class="frac">' + d.done + '/' + d.total + '</div>' +
-          '<div class="earn">+' + DT.i18n.fmtNum(d.earned) + '</div></div>';
-      }).join('') + '</div></div>';
+    var side = '';
+    if (viewingToday) {
+      var readingCta =
+        '<button class="cta" id="cta-reading"><div class="t" data-i18n="today.reading.title">' + t('today.reading.title') + '</div>' +
+        '<div class="d">' + t('today.reading.desc') + '</div></button>';
+      var recent =
+        '<div class="card"><div class="field"><span data-i18n="today.recent.title">' + t('today.recent.title') + '</span></div>' +
+        '<div class="recent3">' + (b.last3 || []).slice().map(function (d) {
+          return '<button class="d" data-goto="' + esc(d.date) + '"><div class="dow">' + t('weekday.' + d.dow) + '</div>' +
+            '<div class="frac">' + d.done + '/' + d.total + '</div>' +
+            '<div class="earn">+' + DT.i18n.fmtNum(d.earned) + '</div></button>';
+        }).join('') + '</div></div>';
+      side = '<div class="col-side">' + readingCta + recent + '</div>';
+    }
 
     $('#view-today').innerHTML =
-      '<div class="col-main">' + header + mood + taskArea + '</div>' +
-      '<div class="col-side">' + readingCta + recent + '</div>';
+      dayNavHtml() +
+      '<div class="col-main">' + header + (view.isFuture ? '' : mood) + taskArea + '</div>' + side;
 
     // Wire interactions
-    $('#view-today').querySelectorAll('[data-mood]').forEach(function (btn) {
-      btn.addEventListener('click', function () { setMood(btn.getAttribute('data-mood')); });
-    });
-    $('#view-today').querySelectorAll('[data-task]').forEach(function (el) {
-      el.addEventListener('click', function () { toggleTask(el.getAttribute('data-task')); });
+    wireDayNav();
+    if (moodEditable) {
+      $('#view-today').querySelectorAll('[data-mood]').forEach(function (btn) {
+        btn.addEventListener('click', function () { setMood(btn.getAttribute('data-mood')); });
+      });
+    }
+    if (editable) {
+      $('#view-today').querySelectorAll('[data-task]').forEach(function (el) {
+        el.addEventListener('click', function () { toggleTask(el.getAttribute('data-task')); });
+      });
+    }
+    $('#view-today').querySelectorAll('[data-goto]').forEach(function (el) {
+      el.addEventListener('click', function () { goToDate(el.getAttribute('data-goto')); });
     });
     var cta = $('#cta-reading');
     if (cta) cta.addEventListener('click', function () { switchTab('reading'); });
 
-    if (state.prevBalance !== b.balance) {
+    if (viewingToday && state.prevBalance !== b.balance) {
       animateNumber($('#bal-num'), state.prevBalance, b.balance);
       state.prevBalance = b.balance;
     }
   }
 
-  function taskHtml(x) {
+  function wireDayNav() {
+    var prev = $('#day-prev'), next = $('#day-next');
+    if (prev) prev.addEventListener('click', function () { shiftViewDay(-1); });
+    if (next) next.addEventListener('click', function () { shiftViewDay(1); });
+    // Horizontal swipe on the Today view.
+    var v = $('#view-today');
+    if (v && !v._swipeWired) {
+      v._swipeWired = true;
+      var sx = 0, sy = 0, tracking = false;
+      v.addEventListener('touchstart', function (e) {
+        if (e.touches.length !== 1) { tracking = false; return; }
+        sx = e.touches[0].clientX; sy = e.touches[0].clientY; tracking = true;
+      }, { passive: true });
+      v.addEventListener('touchend', function (e) {
+        if (!tracking) return; tracking = false;
+        var t0 = e.changedTouches[0];
+        var dx = t0.clientX - sx, dy = t0.clientY - sy;
+        if (Math.abs(dx) > 60 && Math.abs(dx) > Math.abs(dy) * 1.5) {
+          shiftViewDay(dx < 0 ? 1 : -1); // swipe left → next day
+        }
+      }, { passive: true });
+    }
+  }
+
+  function taskHtml(x, editable) {
     var busy = state.busyTaskId === x.instanceId;
     var cls = 'task' + (x.status === '완료' ? ' done' : '') +
       (x.status === '마감초과' ? ' overdue' : '') +
-      (x.status === '예외' ? ' exception' : '') + (busy ? ' busy' : '');
+      (x.status === '예외' ? ' exception' : '') + (busy ? ' busy' : '') +
+      (editable ? '' : ' readonly');
     var meta = [];
     meta.push('<span class="chip">' + esc(x.category) + '</span>');
     if (x.deadline) meta.push('<span>' + t('task.deadline', { time: esc(x.deadline) }) + '</span>');
-    if (x.status === '마감초과') meta.push('<span style="color:var(--danger)">' + t('task.overdue') + '</span>');
+    if (x.status === '마감초과') meta.push('<span>' + t('task.overdue') + '</span>');
     if (x.status === '예외') meta.push('<span>' + t('task.exception') + '</span>');
     var check = busy ? '<span class="spinner"></span>' : (x.status === '완료' ? '✓' : '');
-    var interactive = (x.status === '대기' || x.status === '완료') && !busy;
+    var interactive = editable && (x.status === '대기' || x.status === '완료') && !busy;
     return '<div class="' + cls + '"' + (interactive ? ' data-task="' + esc(x.instanceId) + '" role="button" tabindex="0"' : '') + '>' +
       '<div class="check">' + check + '</div>' +
       '<div class="body"><div class="title">' + esc(L(x.title, x.title_en)) + '</div>' +
@@ -236,8 +335,14 @@
       '<div class="talent">+' + DT.i18n.fmtNum(x.talent) + '</div></div>';
   }
 
+  /** Tasks of the currently-viewed day (today from boot, else the loaded day). */
+  function viewTasks() {
+    if (state.viewDate === state.boot.today) return state.boot.tasks || [];
+    return state.day ? (state.day.tasks || []) : [];
+  }
+
   function toggleTask(instanceId) {
-    var task = state.boot.tasks.filter(function (x) { return x.instanceId === instanceId; })[0];
+    var task = viewTasks().filter(function (x) { return x.instanceId === instanceId; })[0];
     if (!task) return;
     var complete = task.status !== '완료';
     state.busyTaskId = instanceId;
@@ -250,10 +355,13 @@
     api(action, payload).then(function (data) {
       state.busyTaskId = null;
       task.status = data.status;
-      state.boot.balance = data.balance;
+      state.boot.balance = data.balance;   // balance is global regardless of day
+      // Keep the viewed day's earned tally in sync (non-today view).
+      if (state.day && state.viewDate !== state.boot.today) {
+        state.day.earned = (state.day.earned || 0) + (complete ? (data.granted || 0) : -(task.talent || 0));
+      }
       renderToday();
       if (complete && data.status === '완료' && data.granted > 0) toast('+' + data.granted + ' ' + t('common.talent'));
-      else if (data.status === '마감초과') toast(t('error.PAST_DEADLINE'));
     }).catch(function (e) {
       state.busyTaskId = null;
       renderToday();
@@ -401,102 +509,145 @@
     }).catch(function (e) { toast(errMsg(e)); });
   }
 
-  // ── Doodle ─────────────────────────────────────────────────────────
-  function initDoodle() {
-    if (state.wb) { state.wb.resize(); return; }
-    var cap = state.boot ? state.boot.settings.doodleDailyCap : 10;
-    $('#view-doodle').innerHTML =
-      '<div class="card" style="padding:12px">' +
-        '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px">' +
-          '<div class="tools" id="doodle-tools"></div>' +
-          '<span id="doodle-count" style="font-size:13px;color:var(--text-weak)"></span>' +
-        '</div>' +
-        '<canvas id="wb" style="width:100%;aspect-ratio:4/3;border:1px solid var(--border);border-radius:12px;touch-action:none;background:#fff"></canvas>' +
-        '<input type="text" id="doodle-title" style="margin-top:10px" data-i18n-ph="doodle.title.ph" placeholder="' + t('doodle.title.ph') + '">' +
-        '<div class="btn-row" style="margin-top:10px">' +
-          '<button class="btn secondary" id="d-undo">↩ ' + t('doodle.undo') + '</button>' +
-          '<button class="btn danger" id="d-clear">🗑 ' + t('doodle.clear') + '</button>' +
-          '<button class="btn" id="d-save" style="flex:1">💾 ' + t('doodle.save') + '</button>' +
-        '</div>' +
-      '</div>';
-
-    var canvas = $('#wb');
-    state.wb = DT.whiteboard(canvas);
-    requestAnimationFrame(function () { state.wb.resize(); });
-    buildDoodleTools();
-    updateDoodleCount(null, cap);
-
-    $('#d-undo').addEventListener('click', function () { state.wb.undo(); });
-    $('#d-clear').addEventListener('click', function () {
-      if (confirm(t('doodle.clear.confirm'))) state.wb.clear();
-    });
-    $('#d-save').addEventListener('click', saveDoodle);
+  // ── English quiz (replaces Doodle) ────────────────────────────────
+  function shuffle_(arr) {
+    var a = arr.slice();
+    for (var i = a.length - 1; i > 0; i--) {
+      var j = Math.floor(Math.random() * (i + 1));
+      var tmp = a[i]; a[i] = a[j]; a[j] = tmp;
+    }
+    return a;
   }
 
-  function buildDoodleTools() {
-    var tools = $('#doodle-tools');
-    var html = '<button class="icon-btn" id="tool-pen" aria-pressed="true" title="' + t('doodle.pen') + '">✏️</button>' +
-      '<button class="icon-btn" id="tool-eraser" aria-pressed="false" title="' + t('doodle.eraser') + '">🧽</button>';
-    // color chips
-    html += DOODLE_COLORS.map(function (c, i) {
-      return '<button class="swatch" data-color="' + c + '" style="width:28px;height:28px;background:' + c +
-        ';border:2px solid var(--border);border-radius:8px" aria-pressed="' + (i === 0) + '"></button>';
-    }).join('');
-    // widths
-    [3, 6, 12].forEach(function (w) {
-      html += '<button class="icon-btn" data-width="' + w + '" aria-pressed="' + (w === 6) + '">' +
-        '<span style="display:block;width:' + w + 'px;height:' + w + 'px;border-radius:50%;background:currentColor"></span></button>';
-    });
-    tools.innerHTML = html;
-    tools.style.cssText = 'display:flex;gap:6px;flex-wrap:wrap;align-items:center';
-
-    function press(sel, el) { tools.querySelectorAll(sel).forEach(function (b) { b.setAttribute('aria-pressed', b === el); }); }
-
-    $('#tool-pen').addEventListener('click', function () {
-      state.wb.setTool('pen'); state.wb.setColor(state.wbColor);
-      $('#tool-pen').setAttribute('aria-pressed', 'true'); $('#tool-eraser').setAttribute('aria-pressed', 'false');
-    });
-    $('#tool-eraser').addEventListener('click', function () {
-      state.wb.setTool('eraser');
-      $('#tool-pen').setAttribute('aria-pressed', 'false'); $('#tool-eraser').setAttribute('aria-pressed', 'true');
-    });
-    tools.querySelectorAll('[data-color]').forEach(function (b) {
-      b.addEventListener('click', function () {
-        state.wbColor = b.getAttribute('data-color');
-        state.wb.setColor(state.wbColor);
-        press('[data-color]', b);
-        $('#tool-pen').setAttribute('aria-pressed', 'true'); $('#tool-eraser').setAttribute('aria-pressed', 'false');
+  function loadWordBank_() {
+    return fetch('study/english/word_bank.json').then(function (r) {
+      if (!r.ok) throw new Error('word_bank fetch failed');
+      return r.json();
+    }).then(function (list) {
+      var byId = {}, bySet = {};
+      list.forEach(function (e) {
+        byId[e.id] = e;
+        (bySet[e.set] = bySet[e.set] || []).push(e);
       });
-    });
-    tools.querySelectorAll('[data-width]').forEach(function (b) {
-      b.addEventListener('click', function () { state.wb.setWidth(Number(b.getAttribute('data-width'))); press('[data-width]', b); });
+      state.wordBank = { byId: byId, bySet: bySet };
     });
   }
 
-  function updateDoodleCount(used, cap) {
-    var el = $('#doodle-count');
-    if (!el) return;
-    if (used == null) { api('doodle.list', { withImages: false, limit: 40 }).then(function (d) {
-      var today = state.boot.today;
-      var n = d.items.filter(function (x) { return x.date === today; }).length;
-      el.textContent = t('doodle.count', { n: n, max: cap });
-    }).catch(function () {}); return; }
-    el.textContent = t('doodle.count', { n: used, max: cap });
+  function initEnglish() {
+    if (state.wordBank) return loadEnglishDay();
+    $('#view-english').innerHTML =
+      '<div class="card"><div class="skeleton sk-line" style="width:60%"></div>' +
+      '<div class="skeleton sk-line" style="width:40%"></div></div><div class="skeleton sk-card"></div>';
+    loadWordBank_().then(loadEnglishDay).catch(function () {
+      $('#view-english').innerHTML = '<div class="card empty"><div class="em">😵</div><p>' + t('error.generic') + '</p></div>';
+    });
   }
 
-  function saveDoodle() {
-    var out;
-    try { out = state.wb.exportPng(); }
-    catch (e) { toast(t('doodle.tooLarge')); return; }
-    var btn = $('#d-save'); btn.disabled = true;
-    api('doodle.save', { title: $('#doodle-title').value.trim(), imageBase64: out.base64 }).then(function (data) {
-      toast(t('doodle.saved'));
-      state.wb.reset();
-      $('#doodle-title').value = '';
-      updateDoodleCount(data.dailyTotal, data.dailyCap);
-      state.loaded.records = false; // gallery is stale
-      btn.disabled = false;
-    }).catch(function (e) { btn.disabled = false; toast(errMsg(e)); });
+  function englishChoicesFor_(entry) {
+    var pool = (state.wordBank.bySet[entry.set] || []).filter(function (e) { return e.id !== entry.id; });
+    if (pool.length < 3) {
+      var all = [];
+      Object.keys(state.wordBank.byId).forEach(function (id) { if (id !== entry.id) all.push(state.wordBank.byId[id]); });
+      pool = all;
+    }
+    var distractors = shuffle_(pool).slice(0, 3);
+    return shuffle_(distractors.concat([entry])).map(function (e) { return e.word; });
+  }
+
+  function loadEnglishDay() {
+    api('english.dayLoad', {}).then(function (data) {
+      data.items.forEach(function (item) {
+        var entry = state.wordBank.byId[item.wordId];
+        if (entry && !item._choices) item._choices = englishChoicesFor_(entry);
+      });
+      state.english = data;
+      renderEnglish();
+    }).catch(function (e) {
+      $('#view-english').innerHTML = '<div class="card empty"><div class="em">😵</div><p>' + esc(errMsg(e)) +
+        '</p><button class="btn" id="eng-retry">' + t('common.retry') + '</button></div>';
+      var r = $('#eng-retry'); if (r) r.addEventListener('click', loadEnglishDay);
+    });
+  }
+
+  function renderEnglish() {
+    var d = state.english;
+    if (!d) return;
+    var activeIndex = -1;
+    for (var i = 0; i < d.items.length; i++) { if (d.items[i].status !== '완료') { activeIndex = i; break; } }
+
+    var streakHtml = d.streak > 0
+      ? '<div class="streak-badge">🔥 ' + t('english.streak', { n: d.streak }) + '</div>' : '';
+    var header =
+      '<div class="card hero"><div class="greet"><div class="hello" data-i18n="english.title">' + t('english.title') + '</div>' + streakHtml + '</div>' +
+      '<div class="balance"><div class="num">' + DT.i18n.fmtNum(d.earnedToday) + ' / ' + DT.i18n.fmtNum(d.dailyCap) + '</div>' +
+      '<div class="label">' + t('common.talent') + '</div></div></div>';
+
+    var dots = d.items.length ? '<div class="eq-dots">' + d.items.map(function (it, idx) {
+      var cls = it.status === '완료' ? (it.correct ? 'done ok' : 'done no') : (idx === activeIndex ? 'active' : '');
+      return '<span class="eq-dot ' + cls + '"></span>';
+    }).join('') + '</div>' : '';
+
+    var body;
+    if (!d.items.length) {
+      body = '<div class="card empty"><div class="em">🏆</div><p data-i18n="english.empty">' + t('english.empty') + '</p></div>';
+    } else if (activeIndex === -1) {
+      body = '<div class="card celebrate"><div class="big">🎉</div>' +
+        '<div class="msg" data-i18n="english.allDone">' + t('english.allDone') + '</div>' +
+        '<div class="sum">' + t('today.alldone.sum', { n: DT.i18n.fmtNum(d.earnedToday) }) + '</div></div>';
+    } else {
+      var item = d.items[activeIndex];
+      var entry = state.wordBank.byId[item.wordId];
+      var busy = state.englishBusy === item.wordId;
+      body = '<div class="card quiz-card' + (busy ? ' busy' : '') + '">' +
+        (entry.icon ? '<img class="quiz-icon" src="' + esc(entry.icon) + '" alt="">' : '') +
+        '<div class="quiz-pos">' + esc(entry.pos || '') + '</div>' +
+        '<div class="quiz-def">' + esc(entry.definition_en) + '</div>' +
+        '<div class="quiz-example">' + esc(entry.example_ko) + '</div>' +
+        '<div class="quiz-choices">' + (item._choices || []).map(function (w) {
+          return '<button class="quiz-choice"' + (busy ? ' disabled' : '') + ' data-choice="' + esc(w) + '">' + esc(w) + '</button>';
+        }).join('') + '</div>' +
+      '</div>';
+    }
+
+    $('#view-english').innerHTML = header + dots + body;
+
+    if (activeIndex !== -1 && state.englishBusy == null) {
+      $('#view-english').querySelectorAll('[data-choice]').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          answerEnglish(d.items[activeIndex].wordId, btn.getAttribute('data-choice'));
+        });
+      });
+    }
+  }
+
+  function answerEnglish(wordId, chosenWord) {
+    if (state.englishBusy) return;
+    var entry = state.wordBank.byId[wordId];
+    var correct = !!entry && entry.word.toLowerCase() === String(chosenWord).toLowerCase();
+    state.englishBusy = wordId;
+
+    // Immediate visual feedback before the round-trip resolves.
+    $('#view-english').querySelectorAll('[data-choice]').forEach(function (btn) {
+      btn.disabled = true;
+      var w = btn.getAttribute('data-choice');
+      if (w === chosenWord) btn.classList.add(correct ? 'correct' : 'wrong');
+      else if (entry && w === entry.word) btn.classList.add('correct');
+    });
+
+    api('english.answer', { wordId: wordId, correct: correct, word: entry ? entry.word : '' }).then(function (data) {
+      var item = state.english.items.filter(function (x) { return x.wordId === wordId; })[0];
+      if (item) { item.status = '완료'; item.correct = data.correct; item.granted = data.granted; }
+      state.english.streak = data.streak;
+      state.english.earnedToday = data.earnedToday;
+      state.english.remainingToday = data.remainingToday;
+      if (state.boot && data.balance != null) state.boot.balance = data.balance;
+      if (data.granted > 0) toast('+' + data.granted + ' ' + t('common.talent'));
+      setTimeout(function () { state.englishBusy = null; renderEnglish(); }, 550);
+    }).catch(function (e) {
+      state.englishBusy = null;
+      toast(errMsg(e));
+      renderEnglish();
+    });
   }
 
   // ── Records ────────────────────────────────────────────────────────
@@ -659,6 +810,14 @@
     $('#seg-mode').querySelectorAll('button').forEach(function (b) {
       b.addEventListener('click', function () { DT.theme.setMode(b.getAttribute('data-mode')); buildSettings(); });
     });
+
+    // install (PWA)
+    var installSlot = $('#install-slot');
+    if (installSlot) {
+      installSlot.innerHTML = installSectionHtml();
+      var ib = $('#btn-install');
+      if (ib) ib.addEventListener('click', promptInstall);
+    }
   }
 
   function openSettings() { $('#sheet-backdrop').classList.add('open'); $('#settings-sheet').classList.add('open'); buildSettings(); }
@@ -673,7 +832,7 @@
     if (state.active === 'reading') loadReading();
     if (state.active === 'shop') loadShop();
     if (state.active === 'records') loadRecords();
-    if (state.active === 'doodle' && state.wb) initDoodle();
+    if (state.active === 'english' && state.english) renderEnglish();
   }
 
   // ── init ───────────────────────────────────────────────────────────
@@ -708,6 +867,52 @@
     if ('serviceWorker' in navigator) {
       navigator.serviceWorker.register('sw.js').catch(function () {});
     }
+
+    // PWA install: capture the deferred prompt (Chrome/Android/desktop) so the
+    // settings sheet can offer an explicit "Install" button. iOS has no such
+    // event — we show Add-to-Home-Screen instructions there instead.
+    window.addEventListener('beforeinstallprompt', function (e) {
+      e.preventDefault();
+      state.installPrompt = e;
+      if ($('#settings-sheet').classList.contains('open')) buildSettings();
+    });
+    window.addEventListener('appinstalled', function () {
+      state.installPrompt = null;
+      if ($('#settings-sheet').classList.contains('open')) buildSettings();
+    });
+  }
+
+  // ── PWA install helpers ────────────────────────────────────────────────
+  function isStandalone() {
+    return (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches) ||
+      window.navigator.standalone === true;
+  }
+  function isIOS() {
+    return /iphone|ipad|ipod/i.test(window.navigator.userAgent || '');
+  }
+  function promptInstall() {
+    var e = state.installPrompt;
+    if (!e) return;
+    state.installPrompt = null;
+    e.prompt();
+    if (e.userChoice && e.userChoice.then) e.userChoice.then(function () { buildSettings(); });
+    else buildSettings();
+  }
+  /** HTML for the install row in settings; '' when nothing to offer. */
+  function installSectionHtml() {
+    if (isStandalone()) {
+      return '<div class="field"><span data-i18n="settings.install">' + t('settings.install') + '</span>' +
+        '<div class="install-note ok" data-i18n="install.done">' + t('install.done') + '</div></div>';
+    }
+    if (state.installPrompt) {
+      return '<div class="field"><span data-i18n="settings.install">' + t('settings.install') + '</span>' +
+        '<button class="btn block" id="btn-install" data-i18n="install.button">' + t('install.button') + '</button></div>';
+    }
+    if (isIOS()) {
+      return '<div class="field"><span data-i18n="settings.install">' + t('settings.install') + '</span>' +
+        '<div class="install-note" data-i18n="install.ios">' + t('install.ios') + '</div></div>';
+    }
+    return '';
   }
 
   document.addEventListener('DOMContentLoaded', init);

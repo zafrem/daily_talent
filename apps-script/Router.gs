@@ -70,6 +70,9 @@ function doGet() {
 /** action → handler map. Handlers are defined in Actions_*.gs. */
 var ROUTES = {
   'bootstrap': action_bootstrap,
+  'day.load': action_dayLoad,
+  'english.dayLoad': action_englishDayLoad,
+  'english.answer': action_englishAnswer,
   'task.complete': action_taskComplete,
   'task.uncomplete': action_taskUncomplete,
   'mood.set': action_moodSet,
