@@ -76,11 +76,12 @@
   "shop.empty": "지금은 상품이 없어요",
 
   "english.title": "오늘의 영어 단어",
+  "english.reading": "리딩",
+  "english.essay": "에세이",
   "english.streak": "{n}연속 정답",
-  "english.allDone": "오늘 영어 문제를 다 풀었어요!",
-  "english.empty": "오늘은 새로 풀 단어가 없어요. 내일 다시 와요!",
+  "english.allDone": "오늘 문제를 다 풀었어요!",
+  "english.empty": "오늘은 이 과목 문제가 없어요. 다음 활성일에 다시 만나요!",
   "english.submit": "확인",
-  "english.hint": "{n}글자",
   "english.correctAnswer": "정답: {word}",
 
   "doodle.title": "낙서",

@@ -1,158 +1,231 @@
 /**
- * Actions_English.gs — Daily English vocabulary quiz (replaces the Doodle tab).
+ * Actions_English.gs — Weekly reading/essay exam-prep quiz (replaces the
+ * earlier long-horizon spaced-repetition design; replaces the Doodle tab).
  *
- * Word content (word/definition/example/icon) lives entirely in the static
- * frontend asset `study/english/word_bank.json` — the server only ever
- * handles opaque word ids, so it never needs re-deploying when words change.
- * The client reports whether the chosen answer was correct; the server is
- * still authoritative for the *reward* (never trusts a client-supplied
- * amount), consistent with every other earn path in this app.
+ * Real-world driver: every week there's a Reading test on Tuesday (that
+ * week's "WeekN" vocab set) and an Essay test on Thursday ("EssayN" set).
+ * The cycle runs Fri→Thu (7 days) with NO idle days — next week's set gets
+ * a "headstart" on the Fri/Sat/Sun before this week's cram days even start:
  *
- * Reward shape (FR: "연속 정답일수록 올라가고 하루 총 30까지"):
- *   reward(streak) = ceil(streak / 2)  → 1,1,2,2,3,3,4,4,5,5 for a 10-word day
- *   A perfect 10-in-a-row day sums to exactly 30 (영어일일상한 default).
- *   A wrong answer resets the streak to 0. Every grant is clamped to
- *   whatever remains of today's cap, so the cap holds regardless of settings.
+ *   Fri/Sat/Sun        : 15 reading + 15 essay (headstart on next week's set)
+ *   Mon                : 30 reading (cram for Tue's test), 0 essay
+ *   Tue (리딩 시험일)  : 30 reading (still full — stays intense through the
+ *                        test day itself), 15 essay
+ *   Wed                : 0 reading (retired — test already happened),
+ *                        30 essay (cram for Thu's test)
+ *   Thu (에세이 시험일): 0 reading, 30 essay
+ *   → next Fri         : rolls straight into next week's set, no gap
  *
- * ENGLISH_WORD_ORDER is the fixed curriculum sequence (Week3..Week12,
- * Essay3..Essay12, Unit2 — each split into its testGroup A/B/C thirds, see
- * word_bank.json). Each day's ensureDailyEnglish_ builds today's queue from
- * two sources, spaced-repetition style:
- *   1. Due reviews — already-introduced, not-yet-mastered words whose
- *      스케줄된 복습일(다음복습일)이 오늘이거나 지났음. Oldest-due first.
- *   2. New words — enough of the curriculum's next unseen words (walking a
- *      persisted cursor through ENGLISH_WORD_ORDER) to fill out 영어일일문제수.
- * A correct answer schedules the next review after ENGLISH_REVIEW_INTERVALS_DAYS
- * days (1, 3, 7, 14, 30 after the 1st/2nd/3rd/4th/5th correct answer); once a
- * word reaches 영어마스터정답수 total correct answers it's retired for good.
- * A wrong answer doesn't reset the correct count, but resurfaces the word the
- * very next day instead of waiting out its old schedule.
+ * 영어기준일/영어기준주차 anchor which week (WeekN/EssayN) is active on any
+ * given date — see englishCycle_(). Within a day, words are picked from
+ * that subject's active set, weakest (fewest correct-so-far) first. A wrong
+ * answer requeues the same word at the end of TODAY's list so it comes back
+ * before the session ends, instead of waiting for tomorrow; a correct
+ * answer just doesn't repeat today (it still reappears on the next active
+ * day for that subject — one correct answer doesn't retire a word early).
+ * There's no "mastery" cutoff: the whole set stays in rotation until its
+ * test day passes, then that subject goes quiet until the next cycle's
+ * headstart. Word content itself lives entirely in the static frontend
+ * asset `study/english/word_bank.json` — the server only ever handles
+ * opaque word ids (ENGLISH_SETS below is just the id list per set, mirrored
+ * from that JSON so the server can build the daily queue without fetching
+ * it). The client reports whether the chosen answer was correct; the server
+ * is still authoritative for the *reward* (never trusts a client-supplied
+ * amount).
+ *
+ * Reward shape (FR: "연속 정답일수록 올라가고 하루 통합 상한 50"):
+ *   reward(streak) = ceil(streak / 2), reading+essay share one combined
+ *   daily earn cap (영어일일상한). A wrong answer resets the streak to 0.
  */
 
-var ENGLISH_WORD_ORDER = [
-  'week3-achieve', 'week3-luxurious', 'week3-informal', 'week3-objective', 'week3-journal', 'week3-honor', 'week3-admire', 'week3-voyage',
-  'week3-various', 'week3-standard', 'week3-capital', 'week3-permission', 'week3-observation', 'week3-contribution', 'week3-metabolism', 'week3-pound',
-  'week3-anorexia', 'week3-bulimia', 'week3-cholesterol', 'week3-formula', 'week3-undertake', 'week3-consider', 'week3-perceive', 'week3-function',
-  'week3-compensate', 'week3-guarantee', 'week3-starvation', 'week3-procedure', 'week3-artificial', 'week3-unbearable', 'week4-intention', 'week4-curiosity',
-  'week4-urge', 'week4-professional', 'week4-impression', 'week4-role', 'week4-comedy', 'week4-review', 'week4-trend', 'week4-grateful',
-  'week4-pilgrimage', 'week4-manuscript', 'week4-prior', 'week4-belongings', 'week4-materialistic', 'week4-frenzy', 'week4-perspective', 'week4-stiletto',
-  'week4-flick', 'week4-demonic', 'week4-abandon', 'week4-regard', 'week4-preserve', 'week4-finance', 'week4-unpredictable', 'week4-ground',
-  'week4-scatter', 'week4-consent', 'week4-fanatic', 'week4-portray', 'week5-youth', 'week5-physical', 'week5-risk', 'week5-afraid',
-  'week5-counselor', 'week5-category', 'week5-beverage', 'week5-exotic', 'week5-temporary', 'week5-enthusiastic', 'week5-adolescent', 'week5-socialconnection',
-  'week5-clumsily', 'week5-chemical', 'week5-impulse', 'week5-secretary', 'week5-loan', 'week5-reference', 'week5-motivation', 'week5-sociability',
-  'week5-dealwith', 'week5-conclude', 'week5-inspire', 'week5-confirm', 'week5-intense', 'week5-realize', 'week5-ambitious', 'week5-enhance',
-  'week5-primary', 'week5-competitive', 'week6-identical', 'week6-boundary', 'week6-severe', 'week6-intelligence', 'week6-compliment', 'week6-trivia',
-  'week6-avoid', 'week6-dread', 'week6-hospitality', 'week6-attire', 'week6-genetic', 'week6-psychologist', 'week6-sheriff', 'week6-coincidence',
-  'week6-superstitious', 'week6-conclusion', 'week6-slump', 'week6-curse', 'week6-wiz', 'week6-pitcher', 'week6-tell', 'week6-adopt',
-  'week6-raise', 'week6-divorce', 'week6-admit', 'week6-vastly', 'week6-ironic', 'week6-paralyzed', 'week6-jinx', 'week6-misfortunate',
-  'week7-slide', 'week7-host', 'week7-debate', 'week7-expectation', 'week7-crack', 'week7-attitude', 'week7-awareness', 'week7-exhilarating',
-  'week7-portrait', 'week7-charm', 'week7-drought', 'week7-consequence', 'week7-impact', 'week7-shift', 'week7-notable', 'week7-essence',
-  'week7-replica', 'week7-recognition', 'week7-prominent', 'week7-negotiation', 'week7-uncover', 'week7-absorb', 'week7-exceed', 'week7-unexpected',
-  'week7-mesmerize', 'week7-analyze', 'week7-significantly', 'week7-insure', 'week7-clarify', 'week7-extensive', 'week8-remote', 'week8-encourage',
-  'week8-amenity', 'week8-gathering', 'week8-lively', 'week8-appeal', 'week8-drowsy', 'week8-tense', 'week8-productive', 'week8-vivid',
-  'week8-subsidy', 'week8-jobopportunity', 'week8-fetus', 'week8-conservative', 'week8-isolation', 'week8-instability', 'week8-adolescent', 'week8-misconception',
-  'week8-brash', 'week8-gregarious', 'week8-giveup', 'week8-particular', 'week8-suspicious', 'week8-sensitive', 'week8-cynical', 'week8-slim',
-  'week8-remain', 'week8-worsen', 'week8-consolidate', 'week8-frequently', 'week9-spiral', 'week9-lava', 'week9-troop', 'week9-ornament',
-  'week9-hazard', 'week9-media', 'week9-oral', 'week9-avalanche', 'week9-colleague', 'week9-concept', 'week9-toll', 'week9-meteorology',
-  'week9-correspondent', 'week9-casualty', 'week9-hailstorm', 'week9-individual', 'week9-norm', 'week9-industrial', 'week9-cognitive', 'week9-contagion',
-  'week9-crooked', 'week9-evacuate', 'week9-encounter', 'week9-relyon', 'week9-devastating', 'week9-pop', 'week9-reflect', 'week9-verify',
-  'week9-rate', 'week9-increased', 'week10-shredder', 'week10-sum', 'week10-excuse', 'week10-version', 'week10-honest', 'week10-ingredient',
-  'week10-recipe', 'week10-hassle', 'week10-harvest', 'week10-caffeine', 'week10-humannature', 'week10-lifelong', 'week10-presumably', 'week10-extent',
-  'week10-recipient', 'week10-pestle', 'week10-mortar', 'week10-antioxidant', 'week10-enzyme', 'week10-molecule', 'week10-accordingly', 'week10-participate',
-  'week10-alltheway', 'week10-determine', 'week10-cheat', 'week10-justify', 'week10-liquefy', 'week10-extract', 'week10-roast', 'week10-restore',
-  'week11-legend', 'week11-cliff', 'week11-thrill', 'week11-courage', 'week11-parachute', 'week11-generation', 'week11-thinker', 'week11-medium',
-  'week11-virtual', 'week11-patient', 'week11-impossibility', 'week11-tandem', 'week11-headfirst', 'week11-mankind', 'week11-hideous', 'week11-arachnophobia',
-  'week11-vomit', 'week11-contagious', 'week11-phobia', 'week11-prescription', 'week11-illegally', 'week11-steer', 'week11-motivate', 'week11-fantastic',
-  'week11-rant', 'week11-petrified', 'week11-sane', 'week11-irrational', 'week11-desensitize', 'week11-nauseous', 'week12-depth', 'week12-necessity',
-  'week12-route', 'week12-ascent', 'week12-cascade', 'week12-reaction', 'week12-article', 'week12-motivation', 'week12-content', 'week12-receptionist',
-  'week12-crawl', 'week12-inverted', 'week12-sump', 'week12-outoftime', 'week12-relatively', 'week12-nosy', 'week12-reflection', 'week12-genuine',
-  'week12-cheapskate', 'week12-dismissal', 'week12-descend', 'week12-conquer', 'week12-establish', 'week12-ease', 'week12-peep', 'week12-emerge',
-  'week12-evolve', 'week12-enrich', 'week12-sue', 'week12-fire', 'essay3-glance', 'essay3-luscious', 'essay3-rockingchair', 'essay3-course',
-  'essay3-handkerchief', 'essay3-rubbish', 'essay3-climax', 'essay3-luminous', 'essay3-ovation', 'essay3-encouragement', 'essay3-solemn', 'essay3-wisp',
-  'essay3-nibble', 'essay3-chatter', 'essay3-deduction', 'essay3-insulated', 'essay3-amateur', 'essay3-wheeze', 'essay3-jinx', 'essay3-glum',
-  'essay3-squint', 'essay3-mutter', 'essay3-munch', 'essay3-groan', 'essay3-topple', 'essay3-oblige', 'essay3-astonish', 'essay3-salvage',
-  'essay3-court', 'essay3-strain', 'essay4-celebrity', 'essay4-intermission', 'essay4-reminder', 'essay4-souvenir', 'essay4-recital', 'essay4-horizon',
-  'essay4-opinion', 'essay4-meadow', 'essay4-encore', 'essay4-commuter', 'essay4-bundle', 'essay4-midst', 'essay4-entomologist', 'essay4-flustered',
-  'essay4-national', 'essay4-retirement', 'essay4-piercing', 'essay4-grate', 'essay4-leapfrog', 'essay4-deserted', 'essay4-boom', 'essay4-thumb',
-  'essay4-collapse', 'essay4-coax', 'essay4-amble', 'essay4-dreadfully', 'essay4-afford', 'essay4-splutter', 'essay4-fascinate', 'essay4-vanish',
-  'essay5-frustration', 'essay5-astonishment', 'essay5-paperback', 'essay5-piccolo', 'essay5-recess', 'essay5-decoration', 'essay5-peek', 'essay5-blender',
-  'essay5-railing', 'essay5-relief', 'essay5-insult', 'essay5-directly', 'essay5-unfortunately', 'essay5-disappointing', 'essay5-frizzy', 'essay5-pitiful',
-  'essay5-frivolous', 'essay5-guilty', 'essay5-slither', 'essay5-barbaric', 'essay5-squint', 'essay5-warn', 'essay5-bash', 'essay5-intend',
-  'essay5-clutch', 'essay5-accomplish', 'essay5-massage', 'essay5-grind', 'essay5-convince', 'essay5-hesitate', 'essay6-imagination', 'essay6-courage',
-  'essay6-wreck', 'essay6-block', 'essay6-cellar', 'essay6-hedge', 'essay6-attic', 'essay6-equipment', 'essay6-telepathy', 'essay6-puddle',
-  'essay6-evidence', 'essay6-proof', 'essay6-brilliant', 'essay6-terrified', 'essay6-indisgust', 'essay6-padlock', 'essay6-intelligent', 'essay6-average',
-  'essay6-crucial', 'essay6-awful', 'essay6-barely', 'essay6-interrupt', 'essay6-figureout', 'essay6-willing', 'essay6-rummage', 'essay6-indicate',
-  'essay6-insist', 'essay6-remotely', 'essay6-stagger', 'essay6-caution', 'essay7-failure', 'essay7-innocence', 'essay7-explosion', 'essay7-expedition',
-  'essay7-outrage', 'essay7-reputation', 'essay7-rumor', 'essay7-social', 'essay7-prisoner', 'essay7-porch', 'essay7-tender', 'essay7-pathetic',
-  'essay7-sleepless', 'essay7-impatient', 'essay7-suspicious', 'essay7-massacre', 'essay7-noble', 'essay7-grudgingly', 'essay7-temporary', 'essay7-belligerently',
-  'essay7-appropriately', 'essay7-kidnap', 'essay7-faint', 'essay7-prepare', 'essay7-torment', 'essay7-demand', 'essay7-complicate', 'essay7-mention',
-  'essay7-sprint', 'essay7-recognize', 'essay8-emotion', 'essay8-disaster', 'essay8-brink', 'essay8-encyclopedia', 'essay8-invasion', 'essay8-auditorium',
-  'essay8-chorus', 'essay8-jitters', 'essay8-agony', 'essay8-cruiser', 'essay8-hideous', 'essay8-hostile', 'essay8-creep', 'essay8-nonsense',
-  'essay8-maniac', 'essay8-alternate', 'essay8-disappointed', 'essay8-casualty', 'essay8-angelic', 'essay8-earthling', 'essay8-blabber', 'essay8-pretend',
-  'essay8-prevent', 'essay8-concentrate', 'essay8-glance', 'essay8-unmask', 'essay8-stubbornly', 'essay8-counsel', 'essay8-plead', 'essay8-stumble',
-  'essay9-brilliant', 'essay9-gap', 'essay9-dormitory', 'essay9-trumpet', 'essay9-craggy', 'essay9-thunder', 'essay9-cloak', 'essay9-flavor',
-  'essay9-orphanage', 'essay9-labrador', 'essay9-devilish', 'essay9-pale', 'essay9-enormous', 'essay9-desolate', 'essay9-raw', 'essay9-massive',
-  'essay9-freaky', 'essay9-absolutely', 'essay9-squiggly', 'essay9-forlorn', 'essay9-grasp', 'essay9-crouch', 'essay9-pound', 'essay9-impossible',
-  'essay9-tremble', 'essay9-rummage', 'essay9-punish', 'essay9-suspiciously', 'essay9-collect', 'essay9-offend', 'essay10-journey', 'essay10-insult',
-  'essay10-fragment', 'essay10-orchestra', 'essay10-crook', 'essay10-mood', 'essay10-creature', 'essay10-icicle', 'essay10-wasteland', 'essay10-sage',
-  'essay10-tremendous', 'essay10-foul', 'essay10-innocently', 'essay10-fond', 'essay10-hefty', 'essay10-colossal', 'essay10-blurred', 'essay10-nightmarish',
-  'essay10-violent', 'essay10-rumble', 'essay10-discover', 'essay10-peer', 'essay10-embed', 'essay10-bellow', 'essay10-politely', 'essay10-lurk',
-  'essay10-burst', 'essay10-intercept', 'essay10-disappear', 'essay10-duck', 'essay11-arithmetic', 'essay11-contraption', 'essay11-incredible', 'essay11-statue',
-  'essay11-gigantic', 'essay11-lawn', 'essay11-laborious', 'essay11-cozy', 'essay11-dim', 'essay11-murky', 'essay11-gilded', 'essay11-precious',
-  'essay11-determined', 'essay11-gravely', 'essay11-pardon', 'essay11-drown', 'essay11-mow', 'essay11-flatten', 'essay11-speechless', 'essay11-cautiously',
-  'essay12-permission', 'essay12-apology', 'essay12-quantity', 'essay12-glimpse', 'essay12-brute', 'essay12-fury', 'essay12-telegram', 'essay12-compliment',
-  'essay12-cottage', 'essay12-pupil', 'essay12-frantic', 'essay12-supreme', 'essay12-decisive', 'essay12-aghast', 'essay12-courageous', 'essay12-curious',
-  'essay12-hideous', 'essay12-clever', 'essay12-splendid', 'essay12-magnificent', 'essay12-impose', 'essay12-accomplish', 'essay12-scowl', 'essay12-apparently',
-  'essay12-flinch', 'essay12-pinpoint', 'essay12-roar', 'essay12-clutch', 'essay12-capture', 'essay12-gratitude', 'unit2-dash', 'unit2-delightful',
-  'unit2-timid', 'unit2-urge', 'unit2-gaze', 'unit2-advice', 'unit2-remarkable', 'unit2-keen', 'unit2-relief', 'unit2-merrily',
-  'unit2-enchanting', 'unit2-novelty', 'unit2-pagoda', 'unit2-evidence', 'unit2-rear', 'unit2-honorable', 'unit2-limp', 'unit2-moan',
-  'unit2-economics', 'unit2-noble', 'unit2-awfully', 'unit2-prophesy', 'unit2-lurch', 'unit2-zigzag', 'unit2-abrupt', 'unit2-slyly',
-  'unit2-emphasize', 'unit2-interrupt', 'unit2-smuggle', 'unit2-heave'
+var ENGLISH_SETS = {
+  'Week3': [
+    'week3-achieve', 'week3-luxurious', 'week3-informal', 'week3-objective', 'week3-capital', 'week3-undertake',
+    'week3-consider', 'week3-journal', 'week3-perceive', 'week3-honor', 'week3-admire', 'week3-permission',
+    'week3-observation', 'week3-contribution', 'week3-metabolism', 'week3-voyage', 'week3-various', 'week3-function',
+    'week3-compensate', 'week3-pound', 'week3-anorexia', 'week3-guarantee', 'week3-starvation', 'week3-bulimia',
+    'week3-cholesterol', 'week3-procedure', 'week3-artificial', 'week3-standard', 'week3-unbearable',
+    'week3-formula'
+  ],
+  'Week4': [
+    'week4-intention', 'week4-abandon', 'week4-regard', 'week4-pilgrimage', 'week4-manuscript', 'week4-curiosity',
+    'week4-prior', 'week4-preserve', 'week4-finance', 'week4-urge', 'week4-unpredictable', 'week4-ground',
+    'week4-scatter', 'week4-belongings', 'week4-professional', 'week4-consent', 'week4-impression', 'week4-role',
+    'week4-comedy', 'week4-materialistic', 'week4-frenzy', 'week4-review', 'week4-trend', 'week4-fanatic',
+    'week4-perspective', 'week4-stiletto', 'week4-portray', 'week4-flick', 'week4-demonic', 'week4-grateful'
+  ],
+  'Week5': [
+    'week5-dealwith', 'week5-youth', 'week5-conclude', 'week5-adolescent', 'week5-physical',
+    'week5-socialconnection', 'week5-clumsily', 'week5-inspire', 'week5-risk', 'week5-confirm', 'week5-chemical',
+    'week5-intense', 'week5-realize', 'week5-impulse', 'week5-secretary', 'week5-afraid', 'week5-counselor',
+    'week5-category', 'week5-beverage', 'week5-loan', 'week5-exotic', 'week5-temporary', 'week5-ambitious',
+    'week5-enthusiastic', 'week5-reference', 'week5-motivation', 'week5-enhance', 'week5-primary',
+    'week5-competitive', 'week5-sociability'
+  ],
+  'Week6': [
+    'week6-identical', 'week6-tell', 'week6-adopt', 'week6-genetic', 'week6-boundary', 'week6-raise',
+    'week6-psychologist', 'week6-sheriff', 'week6-severe', 'week6-intelligence', 'week6-divorce', 'week6-admit',
+    'week6-coincidence', 'week6-vastly', 'week6-superstitious', 'week6-conclusion', 'week6-compliment',
+    'week6-ironic', 'week6-slump', 'week6-trivia', 'week6-avoid', 'week6-curse', 'week6-wiz', 'week6-dread',
+    'week6-paralyzed', 'week6-jinx', 'week6-hospitality', 'week6-misfortunate', 'week6-pitcher', 'week6-attire'
+  ],
+  'Week7': [
+    'week7-uncover', 'week7-absorb', 'week7-slide', 'week7-host', 'week7-debate', 'week7-exceed',
+    'week7-expectation', 'week7-drought', 'week7-consequence', 'week7-crack', 'week7-impact', 'week7-shift',
+    'week7-attitude', 'week7-unexpected', 'week7-notable', 'week7-awareness', 'week7-essence', 'week7-mesmerize',
+    'week7-replica', 'week7-analyze', 'week7-significantly', 'week7-exhilarating', 'week7-recognition',
+    'week7-prominent', 'week7-portrait', 'week7-charm', 'week7-insure', 'week7-clarify', 'week7-extensive',
+    'week7-negotiation'
+  ],
+  'Week8': [
+    'week8-subsidy', 'week8-jobopportunity', 'week8-remote', 'week8-encourage', 'week8-giveup', 'week8-particular',
+    'week8-fetus', 'week8-suspicious', 'week8-amenity', 'week8-sensitive', 'week8-cynical', 'week8-gathering',
+    'week8-lively', 'week8-conservative', 'week8-slim', 'week8-isolation', 'week8-appeal', 'week8-remain',
+    'week8-instability', 'week8-drowsy', 'week8-adolescent', 'week8-worsen', 'week8-misconception', 'week8-tense',
+    'week8-productive', 'week8-brash', 'week8-consolidate', 'week8-gregarious', 'week8-vivid', 'week8-frequently'
+  ],
+  'Week9': [
+    'week9-toll', 'week9-spiral', 'week9-lava', 'week9-meteorology', 'week9-correspondent', 'week9-casualty',
+    'week9-troop', 'week9-ornament', 'week9-crooked', 'week9-evacuate', 'week9-hailstorm', 'week9-individual',
+    'week9-encounter', 'week9-norm', 'week9-hazard', 'week9-media', 'week9-oral', 'week9-industrial',
+    'week9-avalanche', 'week9-relyon', 'week9-cognitive', 'week9-devastating', 'week9-pop', 'week9-reflect',
+    'week9-verify', 'week9-rate', 'week9-increased', 'week9-colleague', 'week9-concept', 'week9-contagion'
+  ],
+  'Week10': [
+    'week10-humannature', 'week10-lifelong', 'week10-shredder', 'week10-presumably', 'week10-sum',
+    'week10-accordingly', 'week10-participate', 'week10-alltheway', 'week10-excuse', 'week10-version',
+    'week10-honest', 'week10-extent', 'week10-determine', 'week10-cheat', 'week10-ingredient', 'week10-justify',
+    'week10-recipient', 'week10-recipe', 'week10-liquefy', 'week10-pestle', 'week10-extract', 'week10-mortar',
+    'week10-hassle', 'week10-harvest', 'week10-roast', 'week10-antioxidant', 'week10-caffeine', 'week10-enzyme',
+    'week10-molecule', 'week10-restore'
+  ],
+  'Week11': [
+    'week11-legend', 'week11-impossibility', 'week11-tandem', 'week11-cliff', 'week11-thrill', 'week11-courage',
+    'week11-headfirst', 'week11-illegally', 'week11-steer', 'week11-mankind', 'week11-parachute', 'week11-motivate',
+    'week11-generation', 'week11-thinker', 'week11-hideous', 'week11-fantastic', 'week11-rant', 'week11-medium',
+    'week11-arachnophobia', 'week11-petrified', 'week11-vomit', 'week11-sane', 'week11-contagious',
+    'week11-irrational', 'week11-phobia', 'week11-desensitize', 'week11-nauseous', 'week11-virtual',
+    'week11-patient', 'week11-prescription'
+  ],
+  'Week12': [
+    'week12-depth', 'week12-descend', 'week12-crawl', 'week12-conquer', 'week12-inverted', 'week12-necessity',
+    'week12-establish', 'week12-ease', 'week12-sump', 'week12-route', 'week12-ascent', 'week12-cascade',
+    'week12-outoftime', 'week12-relatively', 'week12-peep', 'week12-emerge', 'week12-reaction', 'week12-nosy',
+    'week12-reflection', 'week12-evolve', 'week12-article', 'week12-enrich', 'week12-motivation', 'week12-genuine',
+    'week12-content', 'week12-receptionist', 'week12-sue', 'week12-fire', 'week12-cheapskate', 'week12-dismissal'
+  ],
+  'Essay3': [
+    'essay3-squint', 'essay3-glance', 'essay3-luscious', 'essay3-rockingchair', 'essay3-solemn', 'essay3-course',
+    'essay3-wisp', 'essay3-nibble', 'essay3-mutter', 'essay3-chatter', 'essay3-deduction', 'essay3-handkerchief',
+    'essay3-rubbish', 'essay3-climax', 'essay3-munch', 'essay3-luminous', 'essay3-insulated', 'essay3-amateur',
+    'essay3-groan', 'essay3-ovation', 'essay3-topple', 'essay3-encouragement', 'essay3-oblige', 'essay3-astonish',
+    'essay3-wheeze', 'essay3-salvage', 'essay3-court', 'essay3-jinx', 'essay3-glum', 'essay3-strain'
+  ],
+  'Essay4': [
+    'essay4-bundle', 'essay4-midst', 'essay4-boom', 'essay4-thumb', 'essay4-celebrity', 'essay4-collapse',
+    'essay4-intermission', 'essay4-reminder', 'essay4-coax', 'essay4-souvenir', 'essay4-recital',
+    'essay4-entomologist', 'essay4-amble', 'essay4-flustered', 'essay4-dreadfully', 'essay4-afford',
+    'essay4-horizon', 'essay4-splutter', 'essay4-opinion', 'essay4-national', 'essay4-fascinate', 'essay4-meadow',
+    'essay4-retirement', 'essay4-encore', 'essay4-commuter', 'essay4-piercing', 'essay4-vanish', 'essay4-grate',
+    'essay4-leapfrog', 'essay4-deserted'
+  ],
+  'Essay5': [
+    'essay5-insult', 'essay5-squint', 'essay5-directly', 'essay5-warn', 'essay5-bash', 'essay5-unfortunately',
+    'essay5-disappointing', 'essay5-frustration', 'essay5-astonishment', 'essay5-intend', 'essay5-frizzy',
+    'essay5-paperback', 'essay5-piccolo', 'essay5-recess', 'essay5-pitiful', 'essay5-frivolous', 'essay5-clutch',
+    'essay5-guilty', 'essay5-accomplish', 'essay5-decoration', 'essay5-peek', 'essay5-blender', 'essay5-railing',
+    'essay5-slither', 'essay5-massage', 'essay5-barbaric', 'essay5-grind', 'essay5-relief', 'essay5-convince',
+    'essay5-hesitate'
+  ],
+  'Essay6': [
+    'essay6-barely', 'essay6-interrupt', 'essay6-evidence', 'essay6-figureout', 'essay6-imagination',
+    'essay6-willing', 'essay6-proof', 'essay6-brilliant', 'essay6-rummage', 'essay6-courage', 'essay6-wreck',
+    'essay6-terrified', 'essay6-block', 'essay6-indisgust', 'essay6-cellar', 'essay6-indicate', 'essay6-hedge',
+    'essay6-padlock', 'essay6-insist', 'essay6-attic', 'essay6-equipment', 'essay6-remotely', 'essay6-intelligent',
+    'essay6-telepathy', 'essay6-average', 'essay6-stagger', 'essay6-crucial', 'essay6-caution', 'essay6-awful',
+    'essay6-puddle'
+  ],
+  'Essay7': [
+    'essay7-failure', 'essay7-innocence', 'essay7-appropriately', 'essay7-tender', 'essay7-explosion',
+    'essay7-expedition', 'essay7-kidnap', 'essay7-faint', 'essay7-pathetic', 'essay7-sleepless', 'essay7-prepare',
+    'essay7-outrage', 'essay7-impatient', 'essay7-reputation', 'essay7-rumor', 'essay7-torment', 'essay7-demand',
+    'essay7-complicate', 'essay7-social', 'essay7-suspicious', 'essay7-massacre', 'essay7-mention', 'essay7-noble',
+    'essay7-prisoner', 'essay7-sprint', 'essay7-grudgingly', 'essay7-temporary', 'essay7-belligerently',
+    'essay7-porch', 'essay7-recognize'
+  ],
+  'Essay8': [
+    'essay8-hideous', 'essay8-hostile', 'essay8-creep', 'essay8-blabber', 'essay8-pretend', 'essay8-nonsense',
+    'essay8-emotion', 'essay8-prevent', 'essay8-concentrate', 'essay8-glance', 'essay8-disaster', 'essay8-maniac',
+    'essay8-alternate', 'essay8-unmask', 'essay8-brink', 'essay8-encyclopedia', 'essay8-stubbornly',
+    'essay8-invasion', 'essay8-disappointed', 'essay8-counsel', 'essay8-auditorium', 'essay8-casualty',
+    'essay8-chorus', 'essay8-jitters', 'essay8-agony', 'essay8-plead', 'essay8-angelic', 'essay8-stumble',
+    'essay8-cruiser', 'essay8-earthling'
+  ],
+  'Essay9': [
+    'essay9-brilliant', 'essay9-gap', 'essay9-devilish', 'essay9-dormitory', 'essay9-pale', 'essay9-enormous',
+    'essay9-grasp', 'essay9-crouch', 'essay9-pound', 'essay9-trumpet', 'essay9-impossible', 'essay9-desolate',
+    'essay9-craggy', 'essay9-raw', 'essay9-thunder', 'essay9-massive', 'essay9-cloak', 'essay9-tremble',
+    'essay9-flavor', 'essay9-freaky', 'essay9-orphanage', 'essay9-labrador', 'essay9-rummage', 'essay9-punish',
+    'essay9-suspiciously', 'essay9-absolutely', 'essay9-squiggly', 'essay9-collect', 'essay9-offend',
+    'essay9-forlorn'
+  ],
+  'Essay10': [
+    'essay10-tremendous', 'essay10-foul', 'essay10-discover', 'essay10-peer', 'essay10-embed', 'essay10-bellow',
+    'essay10-journey', 'essay10-innocently', 'essay10-insult', 'essay10-fragment', 'essay10-fond',
+    'essay10-politely', 'essay10-orchestra', 'essay10-lurk', 'essay10-hefty', 'essay10-burst', 'essay10-intercept',
+    'essay10-crook', 'essay10-mood', 'essay10-creature', 'essay10-colossal', 'essay10-disappear', 'essay10-blurred',
+    'essay10-icicle', 'essay10-wasteland', 'essay10-nightmarish', 'essay10-violent', 'essay10-sage', 'essay10-duck',
+    'essay10-rumble'
+  ],
+  'Essay11': [
+    'essay11-gravely', 'essay11-laborious', 'essay11-arithmetic', 'essay11-pardon', 'essay11-drown',
+    'essay11-contraption', 'essay11-cozy', 'essay11-incredible', 'essay11-statue', 'essay11-dim', 'essay11-murky',
+    'essay11-gigantic', 'essay11-mow', 'essay11-flatten', 'essay11-speechless', 'essay11-lawn', 'essay11-gilded',
+    'essay11-precious', 'essay11-cautiously', 'essay11-determined'
+  ],
+  'Essay12': [
+    'essay12-frantic', 'essay12-supreme', 'essay12-decisive', 'essay12-impose', 'essay12-aghast',
+    'essay12-accomplish', 'essay12-scowl', 'essay12-permission', 'essay12-apparently', 'essay12-flinch',
+    'essay12-apology', 'essay12-pinpoint', 'essay12-roar', 'essay12-quantity', 'essay12-clutch', 'essay12-glimpse',
+    'essay12-courageous', 'essay12-curious', 'essay12-hideous', 'essay12-capture', 'essay12-clever', 'essay12-brute',
+    'essay12-fury', 'essay12-telegram', 'essay12-compliment', 'essay12-gratitude', 'essay12-splendid',
+    'essay12-magnificent', 'essay12-cottage', 'essay12-pupil'
+  ]
+};
+
+var ENGLISH_SUBJECT = { READING: '리딩', ESSAY: '에세이' };
+
+/** offset 0=Fri, 1=Sat, 2=Sun, 3=Mon, 4=Tue(리딩시험), 5=Wed, 6=Thu(에세이시험) */
+var ENGLISH_SCHEDULE = [
+  { reading: 15, essay: 15 }, // Fri — 다음주 세트 헤드스타트
+  { reading: 15, essay: 15 }, // Sat
+  { reading: 15, essay: 15 }, // Sun
+  { reading: 30, essay: 0 },  // Mon — 화요일 시험 집중
+  { reading: 30, essay: 15 }, // Tue — 리딩 시험일
+  { reading: 0, essay: 30 },  // Wed — 목요일 시험 집중
+  { reading: 0, essay: 30 }   // Thu — 에세이 시험일
 ];
-
-var ENGLISH_CURSOR_KEY = '영어커서';
-
-/** Days until the next review after the Nth (1-indexed) correct answer. */
-var ENGLISH_REVIEW_INTERVALS_DAYS = [1, 3, 7, 14, 30];
 
 /** Reward for the Nth consecutive correct answer: 1,1,2,2,3,3,4,4,5,5,... */
 function englishStreakReward_(streak) {
   return Math.ceil(streak / 2);
 }
 
-/** Add N days to a 'yyyy-MM-dd' logical date string, returning the same format. */
-function addDays_(dateStr, days) {
-  var d = new Date(dateStr + 'T12:00:00');
-  d.setDate(d.getDate() + days);
-  return Utilities.formatDate(d, TZ, 'yyyy-MM-dd');
+/** Which week (WeekN/EssayN) and schedule phase apply to a given logical date. */
+function englishCycle_(dateStr, settings) {
+  var anchorDate = String(settings['영어기준일'] || '2026-09-04');
+  var anchorWeek = settingNum_(settings, '영어기준주차', 4);
+  var diffDays = Math.round((new Date(dateStr + 'T12:00:00') - new Date(anchorDate + 'T12:00:00')) / 86400000);
+  var offset = ((diffDays % 7) + 7) % 7;
+  var weekNumber = anchorWeek + Math.floor(diffDays / 7);
+  return { weekNumber: weekNumber, offset: offset, counts: ENGLISH_SCHEDULE[offset] };
 }
 
-function englishCursor_(settings) {
-  var n = Number(settings[ENGLISH_CURSOR_KEY]);
-  return isNaN(n) || n < 0 ? 0 : (n % ENGLISH_WORD_ORDER.length);
-}
-
-function setEnglishCursor_(value) {
-  var rows = readObjects_(SHEET.SETTINGS);
-  var row = find_(rows, function (r) { return String(r['키']) === ENGLISH_CURSOR_KEY; });
-  var wrapped = value % ENGLISH_WORD_ORDER.length;
-  if (row) {
-    row['값'] = wrapped;
-    writeObjectRow_(SHEET.SETTINGS, row);
-  } else {
-    appendObject_(SHEET.SETTINGS, { '키': ENGLISH_CURSOR_KEY, '값': wrapped, '설명': '영어 단어 출제 커서 (내부용)' });
-  }
-}
-
-/** wordId → { row, correct, nextDue } from 영어단어진행. nextDue is '' if unset/mastered. */
+/** wordId → { correct } lifetime correct count, from 영어단어진행 (used to prioritize weak words). */
 function englishProgressMap_() {
   var map = {};
   readObjects_(SHEET.ENGLISH_PROGRESS).forEach(function (r) {
-    map[String(r['단어id'])] = {
-      row: r,
-      correct: Number(r['정답횟수']) || 0,
-      nextDue: r['다음복습일'] ? asDateStr_(r['다음복습일']) : ''
-    };
+    map[String(r['단어id'])] = { correct: Number(r['정답횟수']) || 0 };
   });
   return map;
 }
@@ -167,42 +240,32 @@ function todaysEnglish_(dateStr) {
 function ensureDailyEnglish_(dateStr, settings) {
   if (todaysEnglish_(dateStr).length > 0) return;
 
-  var count = settingNum_(settings, '영어일일문제수', 15);
-  var masteryCount = settingNum_(settings, '영어마스터정답수', 3);
+  var cycle = englishCycle_(dateStr, settings);
   var progress = englishProgressMap_();
-  var cursor = englishCursor_(settings);
-  var total = ENGLISH_WORD_ORDER.length;
+  var order = 0;
+  var rows = [];
 
-  // 1) Due reviews first — introduced, not-yet-mastered words whose review
-  //    date has arrived (or a legacy row with no date recorded, due now).
-  var due = [];
-  Object.keys(progress).forEach(function (wordId) {
-    var p = progress[wordId];
-    if (p.correct >= masteryCount) return;
-    var dueDate = p.nextDue || dateStr;
-    if (dueDate <= dateStr) due.push({ wordId: wordId, dueDate: dueDate });
+  [
+    { subject: ENGLISH_SUBJECT.READING, setKey: 'Week' + cycle.weekNumber, count: cycle.counts.reading },
+    { subject: ENGLISH_SUBJECT.ESSAY, setKey: 'Essay' + cycle.weekNumber, count: cycle.counts.essay }
+  ].forEach(function (spec) {
+    if (spec.count <= 0) return;
+    var ids = (ENGLISH_SETS[spec.setKey] || []).slice();
+    // Weakest-first: fewer correct-so-far answers come first; shuffle ties
+    // so the same word doesn't always land in the same slot.
+    ids.sort(function (a, b) {
+      var ca = progress[a] ? progress[a].correct : 0;
+      var cb = progress[b] ? progress[b].correct : 0;
+      return ca !== cb ? ca - cb : Math.random() - 0.5;
+    });
+    ids.slice(0, spec.count).forEach(function (wordId) {
+      order++;
+      rows.push([dateStr, spec.subject, wordId, order, STATUS.DAILY.PENDING, '', '']);
+    });
   });
-  due.sort(function (a, b) { return a.dueDate < b.dueDate ? -1 : (a.dueDate > b.dueDate ? 1 : 0); });
-  var picked = due.slice(0, count).map(function (d) { return d.wordId; });
 
-  // 2) Fill remaining slots with brand-new words, walking the curriculum
-  //    cursor forward. Already-introduced words are handled by the review
-  //    pass above, so skip anything with an existing progress row.
-  var lastNewIndex = -1;
-  for (var step = 0; step < total && picked.length < count; step++) {
-    var idx = (cursor + step) % total;
-    var wordId = ENGLISH_WORD_ORDER[idx];
-    if (progress[wordId]) continue;
-    picked.push(wordId);
-    lastNewIndex = idx;
-  }
-  if (!picked.length) return; // nothing due and nothing new — fully caught up
-
-  var rows = picked.map(function (wordId, i) {
-    return [dateStr, wordId, i + 1, STATUS.DAILY.PENDING, '', ''];
-  });
+  if (!rows.length) return; // nothing scheduled today (both subjects at 0, or curriculum data missing)
   appendRows_(SHEET.ENGLISH_DAILY, rows);
-  if (lastNewIndex !== -1) setEnglishCursor_((lastNewIndex + 1) % total);
 }
 
 function serializeEnglish_(row) {
@@ -215,7 +278,7 @@ function serializeEnglish_(row) {
   };
 }
 
-/** Trailing correct streak among today's already-answered rows, in order. */
+/** Trailing correct streak among today's already-answered rows (both subjects combined, in order). */
 function englishStreakSoFar_(rows) {
   var streak = 0;
   for (var i = 0; i < rows.length; i++) {
@@ -233,49 +296,65 @@ function englishEarnedToday_(rows) {
   return sum;
 }
 
+function englishSubjectView_(rows, subject) {
+  var subjRows = rows.filter(function (r) { return String(r['과목']) === subject; });
+  return {
+    items: subjRows.map(serializeEnglish_),
+    allDone: subjRows.length > 0 && subjRows.every(function (r) { return String(r['상태']) === STATUS.DAILY.DONE; })
+  };
+}
+
 // ── actions ────────────────────────────────────────────────────────────
 
 function action_englishDayLoad(payload) {
   var settings = readSettings_();
   var today = today_(settings);
-  var cap = settingNum_(settings, '영어일일상한', 30);
+  var cap = settingNum_(settings, '영어일일상한', 50);
 
   withLock_(function () { ensureDailyEnglish_(today, settings); });
 
   var rows = todaysEnglish_(today);
   var earnedToday = englishEarnedToday_(rows);
-  var allDone = rows.length > 0 && rows.every(function (r) { return String(r['상태']) === STATUS.DAILY.DONE; });
+  var cycle = englishCycle_(today, settings);
 
   return {
     date: today,
-    items: rows.map(serializeEnglish_),
+    weekNumber: cycle.weekNumber,
     streak: englishStreakSoFar_(rows),
     earnedToday: earnedToday,
     dailyCap: cap,
     remainingToday: Math.max(0, cap - earnedToday),
-    allDone: allDone
+    reading: englishSubjectView_(rows, ENGLISH_SUBJECT.READING),
+    essay: englishSubjectView_(rows, ENGLISH_SUBJECT.ESSAY)
   };
 }
 
 function action_englishAnswer(payload) {
   var settings = readSettings_();
   var today = today_(settings);
-  var cap = settingNum_(settings, '영어일일상한', 30);
-  var masteryCount = settingNum_(settings, '영어마스터정답수', 3);
+  var cap = settingNum_(settings, '영어일일상한', 50);
 
   var rows = todaysEnglish_(today);
-  var row = find_(rows, function (r) { return String(r['단어id']) === String(payload.wordId); });
-  if (!row) throw new AppError_('NOT_FOUND', '오늘의 문제가 아니에요');
+  var row = find_(rows, function (r) {
+    return String(r['단어id']) === String(payload.wordId) && String(r['상태']) !== STATUS.DAILY.DONE;
+  });
 
-  if (String(row['상태']) === STATUS.DAILY.DONE) {
+  if (!row) {
+    // No pending attempt for this word — most likely a duplicate submission
+    // (double-tap / network retry). Replay the most recent recorded answer.
+    var done = rows.filter(function (r) { return String(r['단어id']) === String(payload.wordId) && String(r['상태']) === STATUS.DAILY.DONE; })
+      .sort(function (a, b) { return Number(b['순서']) - Number(a['순서']); });
+    if (!done.length) throw new AppError_('NOT_FOUND', '오늘의 문제가 아니에요');
+    var last = done[0];
+    var earnedNow = englishEarnedToday_(rows);
     return {
-      wordId: String(row['단어id']), correct: row['정답여부'] === true, granted: Number(row['지급달란트']) || 0,
-      streak: englishStreakSoFar_(rows), earnedToday: englishEarnedToday_(rows), dailyCap: cap,
-      remainingToday: Math.max(0, cap - englishEarnedToday_(rows))
+      wordId: String(last['단어id']), subject: String(last['과목']),
+      correct: last['정답여부'] === true, granted: Number(last['지급달란트']) || 0,
+      streak: englishStreakSoFar_(rows), earnedToday: earnedNow, dailyCap: cap,
+      remainingToday: Math.max(0, cap - earnedNow), requeued: false, balance: balance_()
     };
   }
 
-  // Streak counted from rows strictly before this one (already-answered, in order).
   var streakBefore = englishStreakSoFar_(rows.filter(function (r) { return Number(r['순서']) < Number(row['순서']); }));
   var correct = !!payload.correct;
   var earnedBefore = englishEarnedToday_(rows);
@@ -296,43 +375,46 @@ function action_englishAnswer(payload) {
   if (granted > 0) {
     ledgerAppend_({
       kind: STATUS.LEDGER.EARN, source: STATUS.SOURCE.ENGLISH,
-      reason: '영어 단어: ' + String(payload.word || row['단어id']), amount: granted, ref: String(row['단어id'])
+      reason: '영어(' + String(row['과목']) + ') 단어: ' + String(payload.word || row['단어id']), amount: granted,
+      ref: String(row['단어id']) + '@' + String(row['순서'])
     });
   }
 
-  // Update lifetime progress + next-review schedule for this word (spaced repetition).
+  // Lifetime progress (used only to prioritize weak words on future active days).
   var progRows = readObjects_(SHEET.ENGLISH_PROGRESS);
   var prog = find_(progRows, function (r) { return String(r['단어id']) === String(row['단어id']); });
   var newCorrectCount = (prog ? Number(prog['정답횟수']) || 0 : 0) + (correct ? 1 : 0);
-  var mastered = newCorrectCount >= masteryCount;
-  var nextDue;
-  if (mastered) {
-    nextDue = '';
-  } else if (correct) {
-    var gap = ENGLISH_REVIEW_INTERVALS_DAYS[Math.min(newCorrectCount - 1, ENGLISH_REVIEW_INTERVALS_DAYS.length - 1)];
-    nextDue = addDays_(today, gap);
-  } else {
-    nextDue = today; // wrong answer — resurface tomorrow rather than waiting out the old schedule
-  }
   if (prog) {
     prog['정답횟수'] = newCorrectCount;
     prog['마지막시도일'] = today;
-    prog['다음복습일'] = nextDue;
     writeObjectRow_(SHEET.ENGLISH_PROGRESS, prog);
   } else {
-    appendObject_(SHEET.ENGLISH_PROGRESS, { '단어id': row['단어id'], '정답횟수': newCorrectCount, '마지막시도일': today, '다음복습일': nextDue });
+    appendObject_(SHEET.ENGLISH_PROGRESS, { '단어id': row['단어id'], '정답횟수': newCorrectCount, '마지막시도일': today });
+  }
+
+  // Wrong answer: requeue the same word at the end of today's list so it
+  // comes back before the session ends, instead of waiting for tomorrow.
+  var requeued = false;
+  if (!correct) {
+    var nextOrder = rows.reduce(function (max, r) { return Math.max(max, Number(r['순서']) || 0); }, 0) + 1;
+    appendObject_(SHEET.ENGLISH_DAILY, {
+      '날짜': today, '과목': row['과목'], '단어id': row['단어id'], '순서': nextOrder,
+      '상태': STATUS.DAILY.PENDING, '정답여부': '', '지급달란트': ''
+    });
+    requeued = true;
   }
 
   var earnedAfter = earnedBefore + granted;
   return {
     wordId: String(row['단어id']),
+    subject: String(row['과목']),
     correct: correct,
     granted: granted,
     streak: newStreak,
     earnedToday: earnedAfter,
     dailyCap: cap,
     remainingToday: Math.max(0, cap - earnedAfter),
-    mastered: mastered,
+    requeued: requeued,
     balance: balance_()
   };
 }

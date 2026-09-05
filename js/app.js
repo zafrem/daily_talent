@@ -31,9 +31,11 @@
     loaded: {},           // tab → true once fetched
     cache: {},            // tab data caches
     wordBank: null,       // { byId } loaded once from study/english/word_bank.json
-    english: null,        // english.dayLoad payload
+    english: null,        // english.dayLoad payload: { date, weekNumber, streak, earnedToday, dailyCap, remainingToday, reading, essay }
+    englishSubject: 'reading', // which sub-tab is showing: 'reading' | 'essay'
     englishBusy: null,    // wordId currently being submitted
     englishFeedback: null, // { wordId, correct } shown while a submission is in flight/settling
+    englishHints: {},     // wordId → wrong-answer count today (2nd wrong reveals first letter, 4th reveals last)
     ctaTick: 0,            // increments each Today render, alternates the reading/English promo card
     installPrompt: null   // stashed beforeinstallprompt event (Android/desktop)
   };
@@ -517,7 +519,7 @@
     }).catch(function (e) { toast(errMsg(e)); });
   }
 
-  // ── English quiz (replaces Doodle) ────────────────────────────────
+  // ── English quiz: weekly reading(화)/essay(목) exam prep, replaces Doodle ──
   function loadWordBank_() {
     return fetch('study/english/word_bank.json').then(function (r) {
       if (!r.ok) throw new Error('word_bank fetch failed');
@@ -541,6 +543,7 @@
 
   function loadEnglishDay() {
     api('english.dayLoad', {}).then(function (data) {
+      if (!state.english || state.english.date !== data.date) state.englishHints = {};
       state.english = data;
       state.englishFeedback = null;
       renderEnglish();
@@ -551,11 +554,22 @@
     });
   }
 
+  function englishBlanks_(word, wrongCount) {
+    var chars = word.split('');
+    return chars.map(function (ch, i) {
+      if (i === 0 && wrongCount >= 2) return ch;
+      if (i === chars.length - 1 && wrongCount >= 4) return ch;
+      return '_';
+    }).join(' ');
+  }
+
   function renderEnglish() {
     var d = state.english;
     if (!d) return;
+    var sel = state.englishSubject;
+    var sub = d[sel] || { items: [], allDone: false };
     var activeIndex = -1;
-    for (var i = 0; i < d.items.length; i++) { if (d.items[i].status !== '완료') { activeIndex = i; break; } }
+    for (var i = 0; i < sub.items.length; i++) { if (sub.items[i].status !== '완료') { activeIndex = i; break; } }
 
     var streakHtml = d.streak > 0
       ? '<div class="streak-badge">🔥 ' + t('english.streak', { n: d.streak }) + '</div>' : '';
@@ -564,25 +578,30 @@
       '<div class="balance"><div class="num">' + DT.i18n.fmtNum(d.earnedToday) + ' / ' + DT.i18n.fmtNum(d.dailyCap) + '</div>' +
       '<div class="label">' + t('common.talent') + '</div></div></div>';
 
-    var dots = d.items.length ? '<div class="eq-dots">' + d.items.map(function (it, idx) {
+    var tabs = '<div class="eng-subject-tabs">' + ['reading', 'essay'].map(function (subj) {
+      return '<button class="eng-subject-tab' + (subj === sel ? ' active' : '') + '" data-subject="' + subj + '">' +
+        esc(t('english.' + subj)) + '</button>';
+    }).join('') + '</div>';
+
+    var dots = sub.items.length ? '<div class="eq-dots">' + sub.items.map(function (it, idx) {
       var cls = it.status === '완료' ? (it.correct ? 'done ok' : 'done no') : (idx === activeIndex ? 'active' : '');
       return '<span class="eq-dot ' + cls + '"></span>';
     }).join('') + '</div>' : '';
 
     var body;
-    if (!d.items.length) {
-      body = '<div class="card empty"><div class="em">🏆</div><p data-i18n="english.empty">' + t('english.empty') + '</p></div>';
+    if (!sub.items.length) {
+      body = '<div class="card empty"><div class="em">📭</div><p data-i18n="english.empty">' + t('english.empty') + '</p></div>';
     } else if (activeIndex === -1) {
       body = '<div class="card celebrate"><div class="big">🎉</div>' +
         '<div class="msg" data-i18n="english.allDone">' + t('english.allDone') + '</div>' +
         '<div class="sum">' + t('today.alldone.sum', { n: DT.i18n.fmtNum(d.earnedToday) }) + '</div></div>';
     } else {
-      var item = d.items[activeIndex];
+      var item = sub.items[activeIndex];
       var entry = state.wordBank.byId[item.wordId];
       var busy = state.englishBusy === item.wordId;
       var fb = state.englishFeedback && state.englishFeedback.wordId === item.wordId ? state.englishFeedback : null;
-      var len = entry.word.length;
-      var blanks = new Array(len + 1).join('_ ').trim();
+      var wrongCount = state.englishHints[item.wordId] || 0;
+      var blanks = englishBlanks_(entry.word, wrongCount);
       var feedbackHtml = fb
         ? '<div class="quiz-feedback ' + (fb.correct ? 'ok' : 'no') + '">' +
           (fb.correct ? '✅' : ('❌ ' + t('english.correctAnswer', { word: entry.word }))) + '</div>'
@@ -592,19 +611,26 @@
         '<div class="quiz-pos">' + esc(entry.pos || '') + '</div>' +
         '<div class="quiz-def">' + esc(entry.definition_en) + '</div>' +
         '<div class="quiz-example">' + esc(entry.example_ko) + '</div>' +
+        '<div class="quiz-blanks">' + esc(blanks) + '</div>' +
         '<form class="quiz-input-row" id="eng-form">' +
           '<input type="text" class="quiz-input' + (fb ? (fb.correct ? ' correct' : ' wrong') : '') + '"' +
-            ' id="eng-input" maxlength="' + len + '" placeholder="' + esc(blanks) + '"' +
+            ' id="eng-input" maxlength="' + entry.word.length + '"' +
             ' autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"' +
             (busy ? ' disabled' : '') + '>' +
           '<button type="submit" class="quiz-submit"' + (busy ? ' disabled' : '') + '>' + esc(t('english.submit')) + '</button>' +
         '</form>' +
-        '<div class="quiz-hint">' + esc(t('english.hint', { n: len })) + '</div>' +
         feedbackHtml +
       '</div>';
     }
 
-    $('#view-english').innerHTML = header + dots + body;
+    $('#view-english').innerHTML = header + tabs + dots + body;
+
+    $('#view-english').querySelectorAll('[data-subject]').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        state.englishSubject = btn.getAttribute('data-subject');
+        renderEnglish();
+      });
+    });
 
     if (activeIndex !== -1 && state.englishBusy == null) {
       var form = $('#eng-form');
@@ -612,7 +638,7 @@
       if (form) {
         form.addEventListener('submit', function (e) {
           e.preventDefault();
-          answerEnglish(d.items[activeIndex].wordId, input ? input.value : '');
+          answerEnglish(sub.items[activeIndex].wordId, input ? input.value : '');
         });
       }
       if (input) input.focus();
@@ -627,16 +653,15 @@
     var correct = !!entry && entry.word.toLowerCase() === typed.toLowerCase();
     state.englishBusy = wordId;
     state.englishFeedback = { wordId: wordId, correct: correct };
+    if (!correct) state.englishHints[wordId] = (state.englishHints[wordId] || 0) + 1;
     renderEnglish();
 
     api('english.answer', { wordId: wordId, correct: correct, word: entry ? entry.word : '' }).then(function (data) {
-      var item = state.english.items.filter(function (x) { return x.wordId === wordId; })[0];
-      if (item) { item.status = '완료'; item.correct = data.correct; item.granted = data.granted; }
-      state.english.streak = data.streak;
-      state.english.earnedToday = data.earnedToday;
-      state.english.remainingToday = data.remainingToday;
       if (state.boot && data.balance != null) state.boot.balance = data.balance;
       if (data.granted > 0) toast('+' + data.granted + ' ' + t('common.talent'));
+      return api('english.dayLoad', {});
+    }).then(function (data) {
+      state.english = data;
       setTimeout(function () { state.englishBusy = null; state.englishFeedback = null; renderEnglish(); }, 900);
     }).catch(function (e) {
       state.englishBusy = null;

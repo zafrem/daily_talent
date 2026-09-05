@@ -131,9 +131,7 @@ function publicSettings_(settings) {
     defaultLang: settings['기본언어'] || 'ko',
     defaultTheme: settings['기본테마'] || 'blue',
     streakBonus: settingNum_(settings, '연속달성보너스', 20),
-    englishDailyCount: settingNum_(settings, '영어일일문제수', 10),
-    englishDailyCap: settingNum_(settings, '영어일일상한', 30),
-    englishMasteryCount: settingNum_(settings, '영어마스터정답수', 5)
+    englishDailyCap: settingNum_(settings, '영어일일상한', 50)
   };
 }
 
