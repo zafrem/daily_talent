@@ -213,7 +213,9 @@ function englishStreakReward_(streak) {
 
 /** Which week (WeekN/EssayN) and schedule phase apply to a given logical date. */
 function englishCycle_(dateStr, settings) {
-  var anchorDate = String(settings['영어기준일'] || '2026-09-04');
+  // Sheets often auto-converts a typed "2026-09-04" into a real Date cell,
+  // so accept either a Date object or a plain string here (asDateStr_ handles both).
+  var anchorDate = settings['영어기준일'] ? asDateStr_(settings['영어기준일']) : '2026-09-04';
   var anchorWeek = settingNum_(settings, '영어기준주차', 4);
   var diffDays = Math.round((new Date(dateStr + 'T12:00:00') - new Date(anchorDate + 'T12:00:00')) / 86400000);
   var offset = ((diffDays % 7) + 7) % 7;

@@ -76,11 +76,9 @@
   "shop.empty": "No items right now",
 
   "english.title": "Today's English Words",
-  "english.reading": "Reading",
-  "english.essay": "Essay",
   "english.streak": "{n} in a row",
   "english.allDone": "You finished today's words!",
-  "english.empty": "No questions for this subject today. See you on the next active day!",
+  "english.empty": "No new words today. Come back tomorrow!",
   "english.submit": "Check",
   "english.correctAnswer": "Answer: {word}",
 

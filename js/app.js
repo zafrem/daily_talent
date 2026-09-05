@@ -31,8 +31,7 @@
     loaded: {},           // tab → true once fetched
     cache: {},            // tab data caches
     wordBank: null,       // { byId } loaded once from study/english/word_bank.json
-    english: null,        // english.dayLoad payload: { date, weekNumber, streak, earnedToday, dailyCap, remainingToday, reading, essay }
-    englishSubject: 'reading', // which sub-tab is showing: 'reading' | 'essay'
+    english: null,        // english.dayLoad payload: { date, weekNumber, streak, earnedToday, dailyCap, remainingToday, reading, essay } — reading/essay merged into one queue on screen, child never sees which is which
     englishBusy: null,    // wordId currently being submitted
     englishFeedback: null, // { wordId, correct } shown while a submission is in flight/settling
     englishHints: {},     // wordId → wrong-answer count today (2nd wrong reveals first letter, 4th reveals last)
@@ -563,13 +562,20 @@
     }).join(' ');
   }
 
+  function englishMerged_(d) {
+    // The child never sees which subject a word belongs to — reading and
+    // essay are separate tracks server-side (for scheduling/records), but
+    // shown here as one combined queue in their natural daily order.
+    return (d.reading.items || []).concat(d.essay.items || [])
+      .sort(function (a, b) { return a.order - b.order; });
+  }
+
   function renderEnglish() {
     var d = state.english;
     if (!d) return;
-    var sel = state.englishSubject;
-    var sub = d[sel] || { items: [], allDone: false };
+    var items = englishMerged_(d);
     var activeIndex = -1;
-    for (var i = 0; i < sub.items.length; i++) { if (sub.items[i].status !== '완료') { activeIndex = i; break; } }
+    for (var i = 0; i < items.length; i++) { if (items[i].status !== '완료') { activeIndex = i; break; } }
 
     var streakHtml = d.streak > 0
       ? '<div class="streak-badge">🔥 ' + t('english.streak', { n: d.streak }) + '</div>' : '';
@@ -578,25 +584,20 @@
       '<div class="balance"><div class="num">' + DT.i18n.fmtNum(d.earnedToday) + ' / ' + DT.i18n.fmtNum(d.dailyCap) + '</div>' +
       '<div class="label">' + t('common.talent') + '</div></div></div>';
 
-    var tabs = '<div class="eng-subject-tabs">' + ['reading', 'essay'].map(function (subj) {
-      return '<button class="eng-subject-tab' + (subj === sel ? ' active' : '') + '" data-subject="' + subj + '">' +
-        esc(t('english.' + subj)) + '</button>';
-    }).join('') + '</div>';
-
-    var dots = sub.items.length ? '<div class="eq-dots">' + sub.items.map(function (it, idx) {
+    var dots = items.length ? '<div class="eq-dots">' + items.map(function (it, idx) {
       var cls = it.status === '완료' ? (it.correct ? 'done ok' : 'done no') : (idx === activeIndex ? 'active' : '');
       return '<span class="eq-dot ' + cls + '"></span>';
     }).join('') + '</div>' : '';
 
     var body;
-    if (!sub.items.length) {
+    if (!items.length) {
       body = '<div class="card empty"><div class="em">📭</div><p data-i18n="english.empty">' + t('english.empty') + '</p></div>';
     } else if (activeIndex === -1) {
       body = '<div class="card celebrate"><div class="big">🎉</div>' +
         '<div class="msg" data-i18n="english.allDone">' + t('english.allDone') + '</div>' +
         '<div class="sum">' + t('today.alldone.sum', { n: DT.i18n.fmtNum(d.earnedToday) }) + '</div></div>';
     } else {
-      var item = sub.items[activeIndex];
+      var item = items[activeIndex];
       var entry = state.wordBank.byId[item.wordId];
       var busy = state.englishBusy === item.wordId;
       var fb = state.englishFeedback && state.englishFeedback.wordId === item.wordId ? state.englishFeedback : null;
@@ -623,14 +624,7 @@
       '</div>';
     }
 
-    $('#view-english').innerHTML = header + tabs + dots + body;
-
-    $('#view-english').querySelectorAll('[data-subject]').forEach(function (btn) {
-      btn.addEventListener('click', function () {
-        state.englishSubject = btn.getAttribute('data-subject');
-        renderEnglish();
-      });
-    });
+    $('#view-english').innerHTML = header + dots + body;
 
     if (activeIndex !== -1 && state.englishBusy == null) {
       var form = $('#eng-form');
@@ -638,7 +632,7 @@
       if (form) {
         form.addEventListener('submit', function (e) {
           e.preventDefault();
-          answerEnglish(sub.items[activeIndex].wordId, input ? input.value : '');
+          answerEnglish(items[activeIndex].wordId, input ? input.value : '');
         });
       }
       if (input) input.focus();
