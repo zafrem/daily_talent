@@ -34,6 +34,7 @@
     english: null,        // english.dayLoad payload
     englishBusy: null,    // wordId currently being submitted
     englishFeedback: null, // { wordId, correct } shown while a submission is in flight/settling
+    ctaTick: 0,            // increments each Today render, alternates the reading/English promo card
     installPrompt: null   // stashed beforeinstallprompt event (Android/desktop)
   };
 
@@ -251,9 +252,15 @@
 
     var side = '';
     if (viewingToday) {
+      state.ctaTick = (state.ctaTick || 0) + 1;
+      var promos = [
+        { tab: 'reading', title: 'today.reading.title', desc: 'today.reading.desc' },
+        { tab: 'english', title: 'today.english.title', desc: 'today.english.desc' }
+      ];
+      var promo = promos[state.ctaTick % promos.length];
       var readingCta =
-        '<button class="cta" id="cta-reading"><div class="t" data-i18n="today.reading.title">' + t('today.reading.title') + '</div>' +
-        '<div class="d">' + t('today.reading.desc') + '</div></button>';
+        '<button class="cta" id="cta-promo" data-tab="' + promo.tab + '"><div class="t" data-i18n="' + promo.title + '">' + t(promo.title) + '</div>' +
+        '<div class="d" data-i18n="' + promo.desc + '">' + t(promo.desc) + '</div></button>';
       var recent =
         '<div class="card"><div class="field"><span data-i18n="today.recent.title">' + t('today.recent.title') + '</span></div>' +
         '<div class="recent3">' + (b.last3 || []).slice().map(function (d) {
@@ -283,8 +290,8 @@
     $('#view-today').querySelectorAll('[data-goto]').forEach(function (el) {
       el.addEventListener('click', function () { goToDate(el.getAttribute('data-goto')); });
     });
-    var cta = $('#cta-reading');
-    if (cta) cta.addEventListener('click', function () { switchTab('reading'); });
+    var cta = $('#cta-promo');
+    if (cta) cta.addEventListener('click', function () { switchTab(cta.getAttribute('data-tab')); });
 
     if (viewingToday && state.prevBalance !== b.balance) {
       animateNumber($('#bal-num'), state.prevBalance, b.balance);

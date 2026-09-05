@@ -16,10 +16,17 @@
  *
  * ENGLISH_WORD_ORDER is the fixed curriculum sequence (Week3..Week12,
  * Essay3..Essay12, Unit2 — each split into its testGroup A/B/C thirds, see
- * word_bank.json). Each day's ensureDailyEnglish_ walks a persisted cursor
- * through this list, skipping any word that has already been answered
- * correctly 영어마스터정답수 times ("동일 문제 5회 이상 맞히면 뺀다"), and
- * wraps back to the start once it reaches the end.
+ * word_bank.json). Each day's ensureDailyEnglish_ builds today's queue from
+ * two sources, spaced-repetition style:
+ *   1. Due reviews — already-introduced, not-yet-mastered words whose
+ *      스케줄된 복습일(다음복습일)이 오늘이거나 지났음. Oldest-due first.
+ *   2. New words — enough of the curriculum's next unseen words (walking a
+ *      persisted cursor through ENGLISH_WORD_ORDER) to fill out 영어일일문제수.
+ * A correct answer schedules the next review after ENGLISH_REVIEW_INTERVALS_DAYS
+ * days (1, 3, 7, 14, 30 after the 1st/2nd/3rd/4th/5th correct answer); once a
+ * word reaches 영어마스터정답수 total correct answers it's retired for good.
+ * A wrong answer doesn't reset the correct count, but resurfaces the word the
+ * very next day instead of waiting out its old schedule.
  */
 
 var ENGLISH_WORD_ORDER = [
@@ -105,9 +112,19 @@ var ENGLISH_WORD_ORDER = [
 
 var ENGLISH_CURSOR_KEY = '영어커서';
 
+/** Days until the next review after the Nth (1-indexed) correct answer. */
+var ENGLISH_REVIEW_INTERVALS_DAYS = [1, 3, 7, 14, 30];
+
 /** Reward for the Nth consecutive correct answer: 1,1,2,2,3,3,4,4,5,5,... */
 function englishStreakReward_(streak) {
   return Math.ceil(streak / 2);
+}
+
+/** Add N days to a 'yyyy-MM-dd' logical date string, returning the same format. */
+function addDays_(dateStr, days) {
+  var d = new Date(dateStr + 'T12:00:00');
+  d.setDate(d.getDate() + days);
+  return Utilities.formatDate(d, TZ, 'yyyy-MM-dd');
 }
 
 function englishCursor_(settings) {
@@ -127,11 +144,15 @@ function setEnglishCursor_(value) {
   }
 }
 
-/** wordId → lifetime correct count, from 영어단어진행. */
+/** wordId → { row, correct, nextDue } from 영어단어진행. nextDue is '' if unset/mastered. */
 function englishProgressMap_() {
   var map = {};
   readObjects_(SHEET.ENGLISH_PROGRESS).forEach(function (r) {
-    map[String(r['단어id'])] = { row: r, correct: Number(r['정답횟수']) || 0 };
+    map[String(r['단어id'])] = {
+      row: r,
+      correct: Number(r['정답횟수']) || 0,
+      nextDue: r['다음복습일'] ? asDateStr_(r['다음복습일']) : ''
+    };
   });
   return map;
 }
@@ -146,29 +167,42 @@ function todaysEnglish_(dateStr) {
 function ensureDailyEnglish_(dateStr, settings) {
   if (todaysEnglish_(dateStr).length > 0) return;
 
-  var count = settingNum_(settings, '영어일일문제수', 10);
-  var masteryCount = settingNum_(settings, '영어마스터정답수', 5);
+  var count = settingNum_(settings, '영어일일문제수', 15);
+  var masteryCount = settingNum_(settings, '영어마스터정답수', 3);
   var progress = englishProgressMap_();
   var cursor = englishCursor_(settings);
   var total = ENGLISH_WORD_ORDER.length;
 
-  var picked = [];
-  var lastIndex = cursor;
+  // 1) Due reviews first — introduced, not-yet-mastered words whose review
+  //    date has arrived (or a legacy row with no date recorded, due now).
+  var due = [];
+  Object.keys(progress).forEach(function (wordId) {
+    var p = progress[wordId];
+    if (p.correct >= masteryCount) return;
+    var dueDate = p.nextDue || dateStr;
+    if (dueDate <= dateStr) due.push({ wordId: wordId, dueDate: dueDate });
+  });
+  due.sort(function (a, b) { return a.dueDate < b.dueDate ? -1 : (a.dueDate > b.dueDate ? 1 : 0); });
+  var picked = due.slice(0, count).map(function (d) { return d.wordId; });
+
+  // 2) Fill remaining slots with brand-new words, walking the curriculum
+  //    cursor forward. Already-introduced words are handled by the review
+  //    pass above, so skip anything with an existing progress row.
+  var lastNewIndex = -1;
   for (var step = 0; step < total && picked.length < count; step++) {
     var idx = (cursor + step) % total;
     var wordId = ENGLISH_WORD_ORDER[idx];
-    var p = progress[wordId];
-    if (p && p.correct >= masteryCount) continue; // mastered — skip, don't re-serve
+    if (progress[wordId]) continue;
     picked.push(wordId);
-    lastIndex = idx;
+    lastNewIndex = idx;
   }
-  if (!picked.length) return; // everything is mastered — nothing to serve today
+  if (!picked.length) return; // nothing due and nothing new — fully caught up
 
   var rows = picked.map(function (wordId, i) {
     return [dateStr, wordId, i + 1, STATUS.DAILY.PENDING, '', ''];
   });
   appendRows_(SHEET.ENGLISH_DAILY, rows);
-  setEnglishCursor_((lastIndex + 1) % total);
+  if (lastNewIndex !== -1) setEnglishCursor_((lastNewIndex + 1) % total);
 }
 
 function serializeEnglish_(row) {
@@ -227,7 +261,7 @@ function action_englishAnswer(payload) {
   var settings = readSettings_();
   var today = today_(settings);
   var cap = settingNum_(settings, '영어일일상한', 30);
-  var masteryCount = settingNum_(settings, '영어마스터정답수', 5);
+  var masteryCount = settingNum_(settings, '영어마스터정답수', 3);
 
   var rows = todaysEnglish_(today);
   var row = find_(rows, function (r) { return String(r['단어id']) === String(payload.wordId); });
@@ -266,16 +300,27 @@ function action_englishAnswer(payload) {
     });
   }
 
-  // Update lifetime progress for this word.
+  // Update lifetime progress + next-review schedule for this word (spaced repetition).
   var progRows = readObjects_(SHEET.ENGLISH_PROGRESS);
   var prog = find_(progRows, function (r) { return String(r['단어id']) === String(row['단어id']); });
   var newCorrectCount = (prog ? Number(prog['정답횟수']) || 0 : 0) + (correct ? 1 : 0);
+  var mastered = newCorrectCount >= masteryCount;
+  var nextDue;
+  if (mastered) {
+    nextDue = '';
+  } else if (correct) {
+    var gap = ENGLISH_REVIEW_INTERVALS_DAYS[Math.min(newCorrectCount - 1, ENGLISH_REVIEW_INTERVALS_DAYS.length - 1)];
+    nextDue = addDays_(today, gap);
+  } else {
+    nextDue = today; // wrong answer — resurface tomorrow rather than waiting out the old schedule
+  }
   if (prog) {
     prog['정답횟수'] = newCorrectCount;
     prog['마지막시도일'] = today;
+    prog['다음복습일'] = nextDue;
     writeObjectRow_(SHEET.ENGLISH_PROGRESS, prog);
   } else {
-    appendObject_(SHEET.ENGLISH_PROGRESS, { '단어id': row['단어id'], '정답횟수': newCorrectCount, '마지막시도일': today });
+    appendObject_(SHEET.ENGLISH_PROGRESS, { '단어id': row['단어id'], '정답횟수': newCorrectCount, '마지막시도일': today, '다음복습일': nextDue });
   }
 
   var earnedAfter = earnedBefore + granted;
@@ -287,7 +332,7 @@ function action_englishAnswer(payload) {
     earnedToday: earnedAfter,
     dailyCap: cap,
     remainingToday: Math.max(0, cap - earnedAfter),
-    mastered: newCorrectCount >= masteryCount,
+    mastered: mastered,
     balance: balance_()
   };
 }
