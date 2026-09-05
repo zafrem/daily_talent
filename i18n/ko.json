@@ -77,6 +77,9 @@
   "english.streak": "{n}연속 정답",
   "english.allDone": "오늘 영어 문제를 다 풀었어요!",
   "english.empty": "오늘은 새로 풀 단어가 없어요. 내일 다시 와요!",
+  "english.submit": "확인",
+  "english.hint": "{n}글자",
+  "english.correctAnswer": "정답: {word}",
 
   "doodle.title": "낙서",
   "doodle.pen": "펜",

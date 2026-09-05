@@ -236,15 +236,25 @@ textarea { min-height: 120px; resize: vertical; }
 .quiz-pos { font-size: 12px; font-style: italic; color: var(--text-weak); }
 .quiz-def { font-size: 17px; font-weight: 700; margin: 4px 0 8px; }
 .quiz-example { font-size: 13px; color: var(--text-weak); margin-bottom: 18px; }
-.quiz-choices { display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px; }
-.quiz-choice {
-  min-height: var(--tap); padding: 10px; border-radius: var(--radius-sm);
+.quiz-input-row { display: flex; gap: 8px; }
+.quiz-input {
+  flex: 1; min-height: var(--tap); padding: 10px 14px; border-radius: var(--radius-sm);
   border: 2px solid var(--border); background: var(--surface-2); color: var(--text);
-  font-weight: 700; font-size: 15px;
+  font-weight: 700; font-size: 18px; text-align: center; letter-spacing: 2px;
+  text-transform: lowercase;
 }
-.quiz-choice:disabled { opacity: 0.7; }
-.quiz-choice.correct { border-color: var(--accent-strong); background: var(--accent-weak); color: var(--accent-ink); }
-.quiz-choice.wrong { border-color: var(--danger); background: color-mix(in srgb, var(--danger) 16%, transparent); color: var(--danger); }
+.quiz-input:disabled { opacity: 0.7; }
+.quiz-input.correct { border-color: var(--accent-strong); background: var(--accent-weak); color: var(--accent-ink); }
+.quiz-input.wrong { border-color: var(--danger); background: color-mix(in srgb, var(--danger) 16%, transparent); color: var(--danger); }
+.quiz-submit {
+  min-height: var(--tap); padding: 10px 18px; border-radius: var(--radius-sm);
+  border: none; background: var(--accent); color: var(--accent-ink, #fff); font-weight: 700; font-size: 15px;
+}
+.quiz-submit:disabled { opacity: 0.6; }
+.quiz-hint { font-size: 12px; color: var(--text-weak); margin-top: 6px; }
+.quiz-feedback { font-size: 14px; font-weight: 700; margin-top: 10px; }
+.quiz-feedback.ok { color: var(--accent-strong); }
+.quiz-feedback.no { color: var(--danger); }
 
 /* Doodle gallery */
 .gallery { display: grid; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: 10px; }

@@ -77,6 +77,9 @@
   "english.streak": "{n} in a row",
   "english.allDone": "You finished today's English words!",
   "english.empty": "No new words today. Come back tomorrow!",
+  "english.submit": "Check",
+  "english.hint": "{n} letters",
+  "english.correctAnswer": "Answer: {word}",
 
   "doodle.title": "Doodle",
   "doodle.pen": "Pen",

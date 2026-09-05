@@ -30,9 +30,10 @@
     prevBalance: 0,
     loaded: {},           // tab → true once fetched
     cache: {},            // tab data caches
-    wordBank: null,       // { byId, bySet } loaded once from study/english/word_bank.json
+    wordBank: null,       // { byId } loaded once from study/english/word_bank.json
     english: null,        // english.dayLoad payload
     englishBusy: null,    // wordId currently being submitted
+    englishFeedback: null, // { wordId, correct } shown while a submission is in flight/settling
     installPrompt: null   // stashed beforeinstallprompt event (Android/desktop)
   };
 
@@ -510,26 +511,14 @@
   }
 
   // ── English quiz (replaces Doodle) ────────────────────────────────
-  function shuffle_(arr) {
-    var a = arr.slice();
-    for (var i = a.length - 1; i > 0; i--) {
-      var j = Math.floor(Math.random() * (i + 1));
-      var tmp = a[i]; a[i] = a[j]; a[j] = tmp;
-    }
-    return a;
-  }
-
   function loadWordBank_() {
     return fetch('study/english/word_bank.json').then(function (r) {
       if (!r.ok) throw new Error('word_bank fetch failed');
       return r.json();
     }).then(function (list) {
-      var byId = {}, bySet = {};
-      list.forEach(function (e) {
-        byId[e.id] = e;
-        (bySet[e.set] = bySet[e.set] || []).push(e);
-      });
-      state.wordBank = { byId: byId, bySet: bySet };
+      var byId = {};
+      list.forEach(function (e) { byId[e.id] = e; });
+      state.wordBank = { byId: byId };
     });
   }
 
@@ -543,24 +532,10 @@
     });
   }
 
-  function englishChoicesFor_(entry) {
-    var pool = (state.wordBank.bySet[entry.set] || []).filter(function (e) { return e.id !== entry.id; });
-    if (pool.length < 3) {
-      var all = [];
-      Object.keys(state.wordBank.byId).forEach(function (id) { if (id !== entry.id) all.push(state.wordBank.byId[id]); });
-      pool = all;
-    }
-    var distractors = shuffle_(pool).slice(0, 3);
-    return shuffle_(distractors.concat([entry])).map(function (e) { return e.word; });
-  }
-
   function loadEnglishDay() {
     api('english.dayLoad', {}).then(function (data) {
-      data.items.forEach(function (item) {
-        var entry = state.wordBank.byId[item.wordId];
-        if (entry && !item._choices) item._choices = englishChoicesFor_(entry);
-      });
       state.english = data;
+      state.englishFeedback = null;
       renderEnglish();
     }).catch(function (e) {
       $('#view-english').innerHTML = '<div class="card empty"><div class="em">😵</div><p>' + esc(errMsg(e)) +
@@ -598,41 +573,54 @@
       var item = d.items[activeIndex];
       var entry = state.wordBank.byId[item.wordId];
       var busy = state.englishBusy === item.wordId;
+      var fb = state.englishFeedback && state.englishFeedback.wordId === item.wordId ? state.englishFeedback : null;
+      var len = entry.word.length;
+      var blanks = new Array(len + 1).join('_ ').trim();
+      var feedbackHtml = fb
+        ? '<div class="quiz-feedback ' + (fb.correct ? 'ok' : 'no') + '">' +
+          (fb.correct ? '✅' : ('❌ ' + t('english.correctAnswer', { word: entry.word }))) + '</div>'
+        : '';
       body = '<div class="card quiz-card' + (busy ? ' busy' : '') + '">' +
         (entry.icon ? '<img class="quiz-icon" src="' + esc(entry.icon) + '" alt="">' : '') +
         '<div class="quiz-pos">' + esc(entry.pos || '') + '</div>' +
         '<div class="quiz-def">' + esc(entry.definition_en) + '</div>' +
         '<div class="quiz-example">' + esc(entry.example_ko) + '</div>' +
-        '<div class="quiz-choices">' + (item._choices || []).map(function (w) {
-          return '<button class="quiz-choice"' + (busy ? ' disabled' : '') + ' data-choice="' + esc(w) + '">' + esc(w) + '</button>';
-        }).join('') + '</div>' +
+        '<form class="quiz-input-row" id="eng-form">' +
+          '<input type="text" class="quiz-input' + (fb ? (fb.correct ? ' correct' : ' wrong') : '') + '"' +
+            ' id="eng-input" maxlength="' + len + '" placeholder="' + esc(blanks) + '"' +
+            ' autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"' +
+            (busy ? ' disabled' : '') + '>' +
+          '<button type="submit" class="quiz-submit"' + (busy ? ' disabled' : '') + '>' + esc(t('english.submit')) + '</button>' +
+        '</form>' +
+        '<div class="quiz-hint">' + esc(t('english.hint', { n: len })) + '</div>' +
+        feedbackHtml +
       '</div>';
     }
 
     $('#view-english').innerHTML = header + dots + body;
 
     if (activeIndex !== -1 && state.englishBusy == null) {
-      $('#view-english').querySelectorAll('[data-choice]').forEach(function (btn) {
-        btn.addEventListener('click', function () {
-          answerEnglish(d.items[activeIndex].wordId, btn.getAttribute('data-choice'));
+      var form = $('#eng-form');
+      var input = $('#eng-input');
+      if (form) {
+        form.addEventListener('submit', function (e) {
+          e.preventDefault();
+          answerEnglish(d.items[activeIndex].wordId, input ? input.value : '');
         });
-      });
+      }
+      if (input) input.focus();
     }
   }
 
-  function answerEnglish(wordId, chosenWord) {
+  function answerEnglish(wordId, typedWord) {
     if (state.englishBusy) return;
+    var typed = String(typedWord || '').trim();
+    if (!typed) return;
     var entry = state.wordBank.byId[wordId];
-    var correct = !!entry && entry.word.toLowerCase() === String(chosenWord).toLowerCase();
+    var correct = !!entry && entry.word.toLowerCase() === typed.toLowerCase();
     state.englishBusy = wordId;
-
-    // Immediate visual feedback before the round-trip resolves.
-    $('#view-english').querySelectorAll('[data-choice]').forEach(function (btn) {
-      btn.disabled = true;
-      var w = btn.getAttribute('data-choice');
-      if (w === chosenWord) btn.classList.add(correct ? 'correct' : 'wrong');
-      else if (entry && w === entry.word) btn.classList.add('correct');
-    });
+    state.englishFeedback = { wordId: wordId, correct: correct };
+    renderEnglish();
 
     api('english.answer', { wordId: wordId, correct: correct, word: entry ? entry.word : '' }).then(function (data) {
       var item = state.english.items.filter(function (x) { return x.wordId === wordId; })[0];
@@ -642,9 +630,10 @@
       state.english.remainingToday = data.remainingToday;
       if (state.boot && data.balance != null) state.boot.balance = data.balance;
       if (data.granted > 0) toast('+' + data.granted + ' ' + t('common.talent'));
-      setTimeout(function () { state.englishBusy = null; renderEnglish(); }, 550);
+      setTimeout(function () { state.englishBusy = null; state.englishFeedback = null; renderEnglish(); }, 900);
     }).catch(function (e) {
       state.englishBusy = null;
+      state.englishFeedback = null;
       toast(errMsg(e));
       renderEnglish();
     });
