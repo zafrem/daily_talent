@@ -80,6 +80,8 @@
   "english.allDone": "You finished today's words!",
   "english.empty": "No new words today. Come back tomorrow!",
   "english.submit": "Check",
+  "english.backspace": "Undo",
+  "english.yourSpelling": "You typed: {word}",
   "english.correctAnswer": "Answer: {word}",
 
   "doodle.title": "Doodle",

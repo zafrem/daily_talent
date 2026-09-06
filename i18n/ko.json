@@ -80,6 +80,8 @@
   "english.allDone": "오늘 문제를 다 풀었어요!",
   "english.empty": "오늘은 새로 풀 문제가 없어요. 내일 다시 와요!",
   "english.submit": "확인",
+  "english.backspace": "지우기",
+  "english.yourSpelling": "입력: {word}",
   "english.correctAnswer": "정답: {word}",
 
   "doodle.title": "낙서",

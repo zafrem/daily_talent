@@ -35,6 +35,7 @@
     englishBusy: null,    // wordId currently being submitted
     englishFeedback: null, // { wordId, correct } shown while a submission is in flight/settling
     englishHints: {},     // wordId → wrong-answer count today (2nd wrong reveals first letter, 4th reveals last)
+    englishTileInput: {}, // wordId → array of tapped letter-tile indices (in tap order), for the letter-tile quiz mode
     ctaTick: 0,            // increments each Today render, alternates the reading/English promo card
     installPrompt: null   // stashed beforeinstallprompt event (Android/desktop)
   };
@@ -547,10 +548,28 @@
     };
   }
 
-  // ~1/3 of words are shown as multiple-choice instead of typing, so kids
-  // aren't stuck typing every single word.
+  // Three quiz modes, roughly a third each, so kids aren't stuck typing
+  // every single word: 'choice' (pick the whole word among 4), 'tiles'
+  // (tap the word's own letters in order — spelling, but no keyboard),
+  // and 'typing' (type it out).
   function englishMode_(wordId) {
-    return seededRng_(hashStr_(wordId + '|mode'))() < 0.35 ? 'choice' : 'typing';
+    var r = seededRng_(hashStr_(wordId + '|mode'))();
+    if (r < 0.34) return 'choice';
+    if (r < 0.67) return 'tiles';
+    return 'typing';
+  }
+
+  // Shuffled letter tiles for the letter-tile mode: each tile keeps the
+  // word's original character index as its identity, so duplicate letters
+  // (e.g. the two e's in "tremendous") are distinct, tappable tiles.
+  function englishTileLetters_(entry) {
+    var rng = seededRng_(hashStr_(entry.id + '|tiles'));
+    var tiles = entry.word.split('').map(function (ch, i) { return { ch: ch, idx: i }; });
+    for (var i = tiles.length - 1; i > 0; i--) {
+      var j = Math.floor(rng() * (i + 1));
+      var tmp = tiles[i]; tiles[i] = tiles[j]; tiles[j] = tmp;
+    }
+    return tiles;
   }
 
   function englishChoiceOptions_(entry) {
@@ -589,7 +608,7 @@
 
   function loadEnglishDay() {
     api('english.dayLoad', {}).then(function (data) {
-      if (!state.english || state.english.date !== data.date) state.englishHints = {};
+      if (!state.english || state.english.date !== data.date) { state.englishHints = {}; state.englishTileInput = {}; }
       state.english = data;
       state.englishFeedback = null;
       renderEnglish();
@@ -600,11 +619,14 @@
     });
   }
 
-  function englishBlanks_(word, wrongCount) {
+  // builtStr (letter-tile mode only): letters tapped so far, in tap order —
+  // filled into the blanks left-to-right as they're typed/tapped.
+  function englishBlanks_(word, wrongCount, builtStr) {
     var chars = word.split('');
     return chars.map(function (ch, i) {
       if (i === 0 && wrongCount >= 2) return ch;
       if (i === chars.length - 1 && wrongCount >= 4) return ch;
+      if (builtStr && i < builtStr.length) return builtStr[i];
       return '_';
     }).join(' ');
   }
@@ -649,11 +671,15 @@
       var busy = state.englishBusy === item.wordId;
       var fb = state.englishFeedback && state.englishFeedback.wordId === item.wordId ? state.englishFeedback : null;
       var wrongCount = state.englishHints[item.wordId] || 0;
-      var blanks = englishBlanks_(entry.word, wrongCount);
       var mode = englishMode_(item.wordId);
+      var tileIndices = mode === 'tiles' ? (state.englishTileInput[item.wordId] || []) : null;
+      var tileBuilt = tileIndices ? tileIndices.map(function (idx) { return entry.word.charAt(idx); }).join('') : null;
+      var blanks = englishBlanks_(entry.word, wrongCount, tileBuilt);
       var feedbackHtml = fb
         ? '<div class="quiz-feedback ' + (fb.correct ? 'ok' : 'no') + '">' +
-          (fb.correct ? '✅' : ('❌ ' + t('english.correctAnswer', { word: entry.word }))) + '</div>'
+          (fb.correct ? '✅' : ('❌ ' +
+            (mode !== 'choice' && fb.picked ? t('english.yourSpelling', { word: fb.picked }) + ' · ' : '') +
+            t('english.correctAnswer', { word: entry.word }))) + '</div>'
         : '';
       var answerHtml;
       if (mode === 'choice') {
@@ -664,6 +690,18 @@
           return '<button type="button" class="quiz-choice' + cls + '" data-choice="' + esc(opt) + '"' +
             (busy ? ' disabled' : '') + '>' + esc(opt) + '</button>';
         }).join('') + '</div>';
+      } else if (mode === 'tiles') {
+        var tiles = englishTileLetters_(entry);
+        var tileFull = tileIndices.length === entry.word.length;
+        answerHtml = '<div class="quiz-tiles" id="eng-tiles">' + tiles.map(function (tl) {
+          var used = tileIndices.indexOf(tl.idx) !== -1;
+          return '<button type="button" class="quiz-tile' + (used ? ' used' : '') + '" data-idx="' + tl.idx + '"' +
+            (used || busy ? ' disabled' : '') + '>' + esc(tl.ch) + '</button>';
+        }).join('') + '</div>' +
+        '<div class="quiz-tile-actions">' +
+          '<button type="button" class="quiz-tile-back" id="eng-tile-back"' + ((busy || !tileIndices.length) ? ' disabled' : '') + '>' + esc(t('english.backspace')) + '</button>' +
+          '<button type="button" class="quiz-submit" id="eng-tile-submit"' + ((busy || !tileFull) ? ' disabled' : '') + '>' + esc(t('english.submit')) + '</button>' +
+        '</div>';
       } else {
         answerHtml = '<form class="quiz-input-row" id="eng-form">' +
           '<input type="text" class="quiz-input' + (fb ? (fb.correct ? ' correct' : ' wrong') : '') + '"' +
@@ -704,6 +742,30 @@
           });
         });
       }
+      var tilesEl = $('#eng-tiles');
+      if (tilesEl) {
+        var wid = items[activeIndex].wordId;
+        tilesEl.querySelectorAll('[data-idx]').forEach(function (btn) {
+          btn.addEventListener('click', function () {
+            var arr = state.englishTileInput[wid] || (state.englishTileInput[wid] = []);
+            arr.push(Number(btn.getAttribute('data-idx')));
+            renderEnglish();
+          });
+        });
+        var back = $('#eng-tile-back');
+        if (back) back.addEventListener('click', function () {
+          var arr = state.englishTileInput[wid];
+          if (arr && arr.length) arr.pop();
+          renderEnglish();
+        });
+        var tileSubmit = $('#eng-tile-submit');
+        if (tileSubmit) tileSubmit.addEventListener('click', function () {
+          var arr = state.englishTileInput[wid] || [];
+          var entry = state.wordBank.byId[wid];
+          var built = arr.map(function (idx) { return entry.word.charAt(idx); }).join('');
+          answerEnglish(wid, built);
+        });
+      }
     }
   }
 
@@ -724,10 +786,15 @@
       return api('english.dayLoad', {});
     }).then(function (data) {
       state.english = data;
-      setTimeout(function () { state.englishBusy = null; state.englishFeedback = null; renderEnglish(); }, 900);
+      setTimeout(function () {
+        state.englishBusy = null; state.englishFeedback = null;
+        delete state.englishTileInput[wordId];
+        renderEnglish();
+      }, 900);
     }).catch(function (e) {
       state.englishBusy = null;
       state.englishFeedback = null;
+      delete state.englishTileInput[wordId];
       toast(errMsg(e));
       renderEnglish();
     });
