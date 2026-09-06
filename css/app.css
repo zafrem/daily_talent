@@ -255,6 +255,15 @@ textarea { min-height: 120px; resize: vertical; }
 .quiz-feedback { font-size: 14px; font-weight: 700; margin-top: 10px; }
 .quiz-feedback.ok { color: var(--accent-strong); }
 .quiz-feedback.no { color: var(--danger); }
+.quiz-choices { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.quiz-choice {
+  min-height: var(--tap); padding: 10px 12px; border-radius: var(--radius-sm);
+  border: 2px solid var(--border); background: var(--surface-2); color: var(--text);
+  font-weight: 700; font-size: 16px; text-transform: lowercase;
+}
+.quiz-choice:disabled { opacity: 0.7; }
+.quiz-choice.correct { border-color: var(--accent-strong); background: var(--accent-weak); color: var(--accent-ink); }
+.quiz-choice.wrong { border-color: var(--danger); background: color-mix(in srgb, var(--danger) 16%, transparent); color: var(--danger); }
 
 /* Doodle gallery */
 .gallery { display: grid; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: 10px; }
