@@ -86,7 +86,6 @@
   "diary.needContent": "Please write your diary entry",
   "diary.more": "Load more",
   "diary.edit": "Edit",
-  "diary.parentReply": "💌 Parent's Reply",
 
   "novel.shelf.title": "My Novel Bookshelf",
   "novel.new.btn": "+ Create New Novel",
@@ -125,7 +124,6 @@
   "novel.reader.nextEp": "Next Ch »",
   "novel.reader.printEp": "🖨️ Print / PDF Chapter",
   "novel.reader.printAll": "📖 Compile Full Book (Print / PDF)",
-  "novel.parentReview": "💌 Parent's Fan Letter",
 
   "shop.title": "Shop",
   "shop.buy": "Buy",

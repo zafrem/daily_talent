@@ -86,7 +86,6 @@
   "diary.needContent": "일기 내용을 적어주세요",
   "diary.more": "더 보기",
   "diary.edit": "이어쓰기/수정",
-  "diary.parentReply": "💌 부모님 답글",
 
   "novel.shelf.title": "나의 소설 책장",
   "novel.new.btn": "+ 새 소설 작품 만들기",
@@ -125,7 +124,6 @@
   "novel.reader.nextEp": "다음 화 »",
   "novel.reader.printEp": "🖨️ 이 회차 인쇄/PDF",
   "novel.reader.printAll": "📖 전체 책으로 묶어 보기 (인쇄/PDF)",
-  "novel.parentReview": "💌 첫 번째 독자(부모님)의 팬레터",
 
   "shop.title": "상점",
   "shop.buy": "구매",

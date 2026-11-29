@@ -415,8 +415,7 @@ function action_diarySave(payload) {
       '제목': payload.title || '',
       '내용': content,
       '글자수': charCount,
-      '지급달란트': granted,
-      '부모답글': ''
+      '지급달란트': granted
     });
   }
 
@@ -452,8 +451,7 @@ function action_diaryList(payload) {
       title: String(r['제목'] || ''),
       content: String(r['내용'] || ''),
       charCount: Number(r['글자수']) || 0,
-      granted: Number(r['지급달란트']) || 0,
-      parentReply: String(r['부모답글'] || '')
+      granted: Number(r['지급달란트']) || 0
     };
   });
   return {
@@ -477,8 +475,7 @@ function action_novelList() {
       coverColor: String(r['표지색상'] || 'blue'),
       status: String(r['상태'] || STATUS.NOVEL.ONGOING),
       episodeCount: Number(r['총회차']) || 0,
-      totalChars: Number(r['총글자수']) || 0,
-      parentReview: String(r['부모감상평'] || '')
+      totalChars: Number(r['총글자수']) || 0
     };
   }).reverse();
   return { items: novels };
@@ -499,8 +496,7 @@ function action_novelCreate(payload) {
     '표지색상': String(payload.coverColor || 'blue'),
     '상태': STATUS.NOVEL.ONGOING,
     '총회차': 0,
-    '총글자수': 0,
-    '부모감상평': ''
+    '총글자수': 0
   };
   appendObject_(SHEET.NOVEL, item);
   return {
@@ -550,8 +546,7 @@ function action_novelEpisodes(payload) {
         subtitle: String(r['소제목'] || ''),
         summary: String(r['요약'] || ''),
         charCount: Number(r['글자수']) || 0,
-        granted: Number(r['지급달란트']) || 0,
-        parentReply: String(r['부모답글'] || '')
+        granted: Number(r['지급달란트']) || 0
       };
     });
   eps.sort(function (a, b) { return a.epNum - b.epNum; });
@@ -565,8 +560,7 @@ function action_novelEpisodes(payload) {
       coverColor: String(novel['표지색상'] || 'blue'),
       status: String(novel['상태'] || STATUS.NOVEL.ONGOING),
       episodeCount: Number(novel['총회차']) || eps.length,
-      totalChars: Number(novel['총글자수']) || 0,
-      parentReview: String(novel['부모감상평'] || '')
+      totalChars: Number(novel['총글자수']) || 0
     },
     episodes: eps
   };
@@ -593,8 +587,7 @@ function action_novelEpisodeGet(payload) {
     subtitle: String(ep['소제목'] || ''),
     content: content,
     charCount: Number(ep['글자수']) || 0,
-    granted: Number(ep['지급달란트']) || 0,
-    parentReply: String(ep['부모답글'] || '')
+    granted: Number(ep['지급달란트']) || 0
   };
 }
 
@@ -681,8 +674,7 @@ function action_novelEpisodeSave(payload) {
       '요약': summary,
       '파일id': savedFile.fileId,
       '글자수': charCount,
-      '지급달란트': granted,
-      '부모답글': ''
+      '지급달란트': granted
     };
     appendObject_(SHEET.NOVEL_EP, newEp);
     eps.push(newEp);

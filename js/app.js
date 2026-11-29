@@ -681,9 +681,6 @@
       return;
     }
     var itemsHtml = list.map(function (d) {
-      var replyHtml = d.parentReply
-        ? '<div class="parent-reply"><div class="pr-head">' + t('diary.parentReply') + '</div>' + esc(d.parentReply) + '</div>'
-        : '';
       return '<div class="list-item">' +
         '<div class="top"><span class="title">' + weatherEmoji(d.weather) + ' ' + esc(d.title || DT.i18n.fmtDate(d.date)) + '</span>' +
           '<span class="talent">+' + DT.i18n.fmtNum(d.granted) + '</span></div>' +
@@ -692,7 +689,6 @@
           ' · <button type="button" class="btn-mini" data-diary-edit="' + esc(d.diaryId) + '">' + t('diary.edit') + '</button>' +
         '</div>' +
         '<div style="margin-top:8px;white-space:pre-wrap;line-height:1.6">' + esc(d.content) + '</div>' +
-        replyHtml +
       '</div>';
     }).join('');
 
@@ -864,19 +860,14 @@
     var nextEpNum = eps.length ? (eps[eps.length - 1].epNum + 1) : 1;
     var isCompleted = nv.status === '완결';
 
-    var reviewHtml = nv.parentReview
-      ? '<div class="parent-reply" style="margin-bottom:12px"><div class="pr-head">' + t('novel.parentReview') + '</div>' + esc(nv.parentReview) + '</div>'
-      : '';
-
     var epListHtml = eps.length ? eps.map(function (ep) {
-      var replyBadge = ep.parentReply ? ' · 💌' : '';
       return '<div class="ep-card">' +
         '<div class="ep-top">' +
           '<span class="ep-title">' + ep.epNum + '화. ' + esc(ep.subtitle || '') + '</span>' +
           '<span class="talent">+' + DT.i18n.fmtNum(ep.granted) + '</span>' +
         '</div>' +
         '<div style="font-size:12px;color:var(--text-weak)">' +
-          esc(DT.i18n.fmtDate(ep.date)) + ' · ' + t('reading.counter.chars', { n: DT.i18n.fmtNum(ep.charCount) }) + replyBadge +
+          esc(DT.i18n.fmtDate(ep.date)) + ' · ' + t('reading.counter.chars', { n: DT.i18n.fmtNum(ep.charCount) }) +
         '</div>' +
         (ep.summary ? '<div class="ep-summary">' + esc(ep.summary) + (ep.charCount > 150 ? '…' : '') + '</div>' : '') +
         '<div class="ep-actions">' +
@@ -898,7 +889,6 @@
         '<div style="font-size:13px;font-weight:700;color:var(--accent-strong);margin-bottom:12px">' +
           esc(nv.genre || '소설') + ' · ' + t('novel.meta.stats', { eps: eps.length, chars: DT.i18n.fmtNum(nv.totalChars) }) +
         '</div>' +
-        reviewHtml +
         '<div class="btn-row" style="flex-wrap:wrap">' +
           '<button class="btn" id="nv-write-ep">' + t('novel.ep.new', { n: nextEpNum }) + '</button>' +
           (eps.length ? '<button class="btn secondary" id="nv-print-all">' + t('novel.reader.printAll') + '</button>' : '') +
@@ -1136,10 +1126,6 @@
     var prevEp = curEpIdx > 0 ? eps[curEpIdx - 1] : null;
     var nextEp = (curEpIdx >= 0 && curEpIdx + 1 < eps.length) ? eps[curEpIdx + 1] : null;
 
-    var replyHtml = ep.parentReply
-      ? '<div class="parent-reply" style="margin-top:16px"><div class="pr-head">' + t('diary.parentReply') + '</div>' + esc(ep.parentReply) + '</div>'
-      : '';
-
     var pagerHtml = pages.length > 1
       ? '<div class="reader-pager">' +
           '<button class="btn-mini" id="rd-prev-page" ' + (pageIdx === 0 ? 'disabled' : '') + '>' + t('novel.reader.prevPage') + '</button>' +
@@ -1166,7 +1152,6 @@
           '</div>' +
         '</div>' +
         '<div class="reader-body">' + esc(pages[pageIdx]) + '</div>' +
-        replyHtml +
         pagerHtml +
       '</div>' +
       '<div class="btn-row" style="justify-content:space-between">' +

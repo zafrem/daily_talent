@@ -344,13 +344,6 @@ textarea { min-height: 120px; resize: vertical; }
 }
 .btn-mini:active { background: var(--border); }
 
-.parent-reply {
-  margin-top: 10px; padding: 10px 12px; border-radius: 10px;
-  background: var(--accent-weak); color: var(--accent-ink);
-  font-size: 13px; line-height: 1.5;
-}
-.parent-reply .pr-head { font-weight: 800; margin-bottom: 2px; font-size: 12px; }
-
 /* Novel Bookshelf */
 .novel-grid {
   display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
