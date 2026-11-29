@@ -10,7 +10,6 @@
   var TABS = [
     { id: 'today',   ico: '📋', key: 'tab.today' },
     { id: 'reading', ico: '📖', key: 'tab.reading' },
-    { id: 'english', ico: '🔤', key: 'tab.english' },
     { id: 'shop',    ico: '🛍️', key: 'tab.shop' },
     { id: 'records', ico: '📊', key: 'tab.records' }
   ];
@@ -30,13 +29,6 @@
     prevBalance: 0,
     loaded: {},           // tab → true once fetched
     cache: {},            // tab data caches
-    wordBank: null,       // { byId } loaded once from study/english/word_bank.json
-    english: null,        // english.dayLoad payload: { date, weekNumber, streak, earnedToday, dailyCap, remainingToday, reading, essay } — reading/essay merged into one queue on screen, child never sees which is which
-    englishBusy: null,    // wordId currently being submitted
-    englishFeedback: null, // { wordId, correct } shown while a submission is in flight/settling
-    englishHints: {},     // wordId → wrong-answer count today (2nd wrong reveals first letter, 4th reveals last)
-    englishTileInput: {}, // wordId → array of tapped letter-tile indices (in tap order), for the letter-tile quiz mode
-    ctaTick: 0,            // increments each Today render, alternates the reading/English promo card
     installPrompt: null   // stashed beforeinstallprompt event (Android/desktop)
   };
 
@@ -105,7 +97,6 @@
   }
 
   function onTabShown(id) {
-    if (id === 'english') return initEnglish();
     // Reading/Shop need bootstrap data (settings, balance). If the user opens
     // them before boot resolves, show a skeleton; boot() re-invokes this.
     if ((id === 'reading' || id === 'shop') && !state.boot) {
@@ -254,15 +245,9 @@
 
     var side = '';
     if (viewingToday) {
-      state.ctaTick = (state.ctaTick || 0) + 1;
-      var promos = [
-        { tab: 'reading', title: 'today.reading.title', desc: 'today.reading.desc' },
-        { tab: 'english', title: 'today.english.title', desc: 'today.english.desc' }
-      ];
-      var promo = promos[state.ctaTick % promos.length];
       var readingCta =
-        '<button class="cta" id="cta-promo" data-tab="' + promo.tab + '"><div class="t" data-i18n="' + promo.title + '">' + t(promo.title) + '</div>' +
-        '<div class="d" data-i18n="' + promo.desc + '">' + t(promo.desc) + '</div></button>';
+        '<button class="cta" id="cta-promo" data-tab="reading"><div class="t" data-i18n="today.reading.title">' + t('today.reading.title') + '</div>' +
+        '<div class="d" data-i18n="today.reading.desc">' + t('today.reading.desc') + '</div></button>';
       var recent =
         '<div class="card"><div class="field"><span data-i18n="today.recent.title">' + t('today.recent.title') + '</span></div>' +
         '<div class="recent3">' + (b.last3 || []).slice().map(function (d) {
@@ -519,287 +504,6 @@
     }).catch(function (e) { toast(errMsg(e)); });
   }
 
-  // ── English quiz: weekly reading(화)/essay(목) exam prep, replaces Doodle ──
-  function loadWordBank_() {
-    return fetch('study/english/word_bank.json').then(function (r) {
-      if (!r.ok) throw new Error('word_bank fetch failed');
-      return r.json();
-    }).then(function (list) {
-      var byId = {};
-      list.forEach(function (e) { byId[e.id] = e; });
-      state.wordBank = { byId: byId, list: list };
-    });
-  }
-
-  // Small deterministic PRNG (seeded by word id) so a word's quiz mode and
-  // its multiple-choice options stay stable across re-renders/requeues
-  // within the same day, without any backend involvement.
-  function hashStr_(s) {
-    var h = 0;
-    for (var i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) | 0;
-    return h >>> 0;
-  }
-
-  function seededRng_(seed) {
-    var s = seed >>> 0 || 1;
-    return function () {
-      s = (s * 1664525 + 1013904223) >>> 0;
-      return s / 4294967296;
-    };
-  }
-
-  // Three quiz modes, roughly a third each, so kids aren't stuck typing
-  // every single word: 'choice' (pick the whole word among 4), 'tiles'
-  // (tap the word's own letters in order — spelling, but no keyboard),
-  // and 'typing' (type it out).
-  function englishMode_(wordId) {
-    var r = seededRng_(hashStr_(wordId + '|mode'))();
-    if (r < 0.34) return 'choice';
-    if (r < 0.67) return 'tiles';
-    return 'typing';
-  }
-
-  // Shuffled letter tiles for the letter-tile mode: each tile keeps the
-  // word's original character index as its identity, so duplicate letters
-  // (e.g. the two e's in "tremendous") are distinct, tappable tiles.
-  function englishTileLetters_(entry) {
-    var rng = seededRng_(hashStr_(entry.id + '|tiles'));
-    var tiles = entry.word.split('').map(function (ch, i) { return { ch: ch, idx: i }; });
-    for (var i = tiles.length - 1; i > 0; i--) {
-      var j = Math.floor(rng() * (i + 1));
-      var tmp = tiles[i]; tiles[i] = tiles[j]; tiles[j] = tmp;
-    }
-    return tiles;
-  }
-
-  function englishChoiceOptions_(entry) {
-    var rng = seededRng_(hashStr_(entry.id + '|choices'));
-    // Some words repeat verbatim across different weekly sets — dedupe by
-    // lowercased word text so distractors (and the pool itself) never
-    // collide with the correct answer or with each other.
-    var seen = {};
-    var pool = (state.wordBank.list || []).filter(function (w) {
-      var key = w.word.toLowerCase();
-      if (key === entry.word.toLowerCase() || seen[key]) return false;
-      seen[key] = true;
-      return true;
-    });
-    for (var i = pool.length - 1; i > 0; i--) {
-      var j = Math.floor(rng() * (i + 1));
-      var tmp = pool[i]; pool[i] = pool[j]; pool[j] = tmp;
-    }
-    var options = pool.slice(0, 3).map(function (w) { return w.word; }).concat([entry.word]);
-    for (i = options.length - 1; i > 0; i--) {
-      j = Math.floor(rng() * (i + 1));
-      tmp = options[i]; options[i] = options[j]; options[j] = tmp;
-    }
-    return options;
-  }
-
-  function initEnglish() {
-    if (state.wordBank) return loadEnglishDay();
-    $('#view-english').innerHTML =
-      '<div class="card"><div class="skeleton sk-line" style="width:60%"></div>' +
-      '<div class="skeleton sk-line" style="width:40%"></div></div><div class="skeleton sk-card"></div>';
-    loadWordBank_().then(loadEnglishDay).catch(function () {
-      $('#view-english').innerHTML = '<div class="card empty"><div class="em">😵</div><p>' + t('error.generic') + '</p></div>';
-    });
-  }
-
-  function loadEnglishDay() {
-    api('english.dayLoad', {}).then(function (data) {
-      if (!state.english || state.english.date !== data.date) { state.englishHints = {}; state.englishTileInput = {}; }
-      state.english = data;
-      state.englishFeedback = null;
-      renderEnglish();
-    }).catch(function (e) {
-      $('#view-english').innerHTML = '<div class="card empty"><div class="em">😵</div><p>' + esc(errMsg(e)) +
-        '</p><button class="btn" id="eng-retry">' + t('common.retry') + '</button></div>';
-      var r = $('#eng-retry'); if (r) r.addEventListener('click', loadEnglishDay);
-    });
-  }
-
-  // builtStr (letter-tile mode only): letters tapped so far, in tap order —
-  // filled into the blanks left-to-right as they're typed/tapped.
-  function englishBlanks_(word, wrongCount, builtStr) {
-    var chars = word.split('');
-    return chars.map(function (ch, i) {
-      if (i === 0 && wrongCount >= 2) return ch;
-      if (i === chars.length - 1 && wrongCount >= 4) return ch;
-      if (builtStr && i < builtStr.length) return builtStr[i];
-      return '_';
-    }).join(' ');
-  }
-
-  function englishMerged_(d) {
-    // The child never sees which subject a word belongs to — reading and
-    // essay are separate tracks server-side (for scheduling/records), but
-    // shown here as one combined queue in their natural daily order.
-    return (d.reading.items || []).concat(d.essay.items || [])
-      .sort(function (a, b) { return a.order - b.order; });
-  }
-
-  function renderEnglish() {
-    var d = state.english;
-    if (!d) return;
-    var items = englishMerged_(d);
-    var activeIndex = -1;
-    for (var i = 0; i < items.length; i++) { if (items[i].status !== '완료') { activeIndex = i; break; } }
-
-    var streakHtml = d.streak > 0
-      ? '<div class="streak-badge">🔥 ' + t('english.streak', { n: d.streak }) + '</div>' : '';
-    var header =
-      '<div class="card hero"><div class="greet"><div class="hello" data-i18n="english.title">' + t('english.title') + '</div>' + streakHtml + '</div>' +
-      '<div class="balance"><div class="num">' + DT.i18n.fmtNum(d.earnedToday) + ' / ' + DT.i18n.fmtNum(d.dailyCap) + '</div>' +
-      '<div class="label">' + t('common.talent') + '</div></div></div>';
-
-    var dots = items.length ? '<div class="eq-dots">' + items.map(function (it, idx) {
-      var cls = it.status === '완료' ? (it.correct ? 'done ok' : 'done no') : (idx === activeIndex ? 'active' : '');
-      return '<span class="eq-dot ' + cls + '"></span>';
-    }).join('') + '</div>' : '';
-
-    var body;
-    if (!items.length) {
-      body = '<div class="card empty"><div class="em">📭</div><p data-i18n="english.empty">' + t('english.empty') + '</p></div>';
-    } else if (activeIndex === -1) {
-      body = '<div class="card celebrate"><div class="big">🎉</div>' +
-        '<div class="msg" data-i18n="english.allDone">' + t('english.allDone') + '</div>' +
-        '<div class="sum">' + t('today.alldone.sum', { n: DT.i18n.fmtNum(d.earnedToday) }) + '</div></div>';
-    } else {
-      var item = items[activeIndex];
-      var entry = state.wordBank.byId[item.wordId];
-      var busy = state.englishBusy === item.wordId;
-      var fb = state.englishFeedback && state.englishFeedback.wordId === item.wordId ? state.englishFeedback : null;
-      var wrongCount = state.englishHints[item.wordId] || 0;
-      var mode = englishMode_(item.wordId);
-      var tileIndices = mode === 'tiles' ? (state.englishTileInput[item.wordId] || []) : null;
-      var tileBuilt = tileIndices ? tileIndices.map(function (idx) { return entry.word.charAt(idx); }).join('') : null;
-      var blanks = englishBlanks_(entry.word, wrongCount, tileBuilt);
-      var feedbackHtml = fb
-        ? '<div class="quiz-feedback ' + (fb.correct ? 'ok' : 'no') + '">' +
-          (fb.correct ? '✅' : ('❌ ' +
-            (mode !== 'choice' && fb.picked ? t('english.yourSpelling', { word: fb.picked }) + ' · ' : '') +
-            t('english.correctAnswer', { word: entry.word }))) + '</div>'
-        : '';
-      var answerHtml;
-      if (mode === 'choice') {
-        var options = englishChoiceOptions_(entry);
-        answerHtml = '<div class="quiz-choices" id="eng-choices">' + options.map(function (opt) {
-          var picked = fb && fb.picked === opt;
-          var cls = picked ? (fb.correct ? ' correct' : ' wrong') : (fb && fb.correct && opt === entry.word ? ' correct' : '');
-          return '<button type="button" class="quiz-choice' + cls + '" data-choice="' + esc(opt) + '"' +
-            (busy ? ' disabled' : '') + '>' + esc(opt) + '</button>';
-        }).join('') + '</div>';
-      } else if (mode === 'tiles') {
-        var tiles = englishTileLetters_(entry);
-        var tileFull = tileIndices.length === entry.word.length;
-        answerHtml = '<div class="quiz-tiles" id="eng-tiles">' + tiles.map(function (tl) {
-          var used = tileIndices.indexOf(tl.idx) !== -1;
-          return '<button type="button" class="quiz-tile' + (used ? ' used' : '') + '" data-idx="' + tl.idx + '"' +
-            (used || busy ? ' disabled' : '') + '>' + esc(tl.ch) + '</button>';
-        }).join('') + '</div>' +
-        '<div class="quiz-tile-actions">' +
-          '<button type="button" class="quiz-tile-back" id="eng-tile-back"' + ((busy || !tileIndices.length) ? ' disabled' : '') + '>' + esc(t('english.backspace')) + '</button>' +
-          '<button type="button" class="quiz-submit" id="eng-tile-submit"' + ((busy || !tileFull) ? ' disabled' : '') + '>' + esc(t('english.submit')) + '</button>' +
-        '</div>';
-      } else {
-        answerHtml = '<form class="quiz-input-row" id="eng-form">' +
-          '<input type="text" class="quiz-input' + (fb ? (fb.correct ? ' correct' : ' wrong') : '') + '"' +
-            ' id="eng-input" maxlength="' + entry.word.length + '"' +
-            ' autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"' +
-            (busy ? ' disabled' : '') + '>' +
-          '<button type="submit" class="quiz-submit"' + (busy ? ' disabled' : '') + '>' + esc(t('english.submit')) + '</button>' +
-        '</form>';
-      }
-      body = '<div class="card quiz-card' + (busy ? ' busy' : '') + '">' +
-        (entry.icon ? '<img class="quiz-icon" src="' + esc(entry.icon) + '" alt="">' : '') +
-        '<div class="quiz-pos">' + esc(entry.pos || '') + '</div>' +
-        '<div class="quiz-def">' + esc(entry.definition_en) + '</div>' +
-        '<div class="quiz-example">' + esc(entry.example_ko) + '</div>' +
-        '<div class="quiz-blanks">' + esc(blanks) + '</div>' +
-        answerHtml +
-        feedbackHtml +
-      '</div>';
-    }
-
-    $('#view-english').innerHTML = header + dots + body;
-
-    if (activeIndex !== -1 && state.englishBusy == null) {
-      var form = $('#eng-form');
-      var input = $('#eng-input');
-      if (form) {
-        form.addEventListener('submit', function (e) {
-          e.preventDefault();
-          answerEnglish(items[activeIndex].wordId, input ? input.value : '');
-        });
-      }
-      if (input) input.focus();
-      var choices = $('#eng-choices');
-      if (choices) {
-        choices.querySelectorAll('[data-choice]').forEach(function (btn) {
-          btn.addEventListener('click', function () {
-            answerEnglish(items[activeIndex].wordId, btn.getAttribute('data-choice'));
-          });
-        });
-      }
-      var tilesEl = $('#eng-tiles');
-      if (tilesEl) {
-        var wid = items[activeIndex].wordId;
-        tilesEl.querySelectorAll('[data-idx]').forEach(function (btn) {
-          btn.addEventListener('click', function () {
-            var arr = state.englishTileInput[wid] || (state.englishTileInput[wid] = []);
-            arr.push(Number(btn.getAttribute('data-idx')));
-            renderEnglish();
-          });
-        });
-        var back = $('#eng-tile-back');
-        if (back) back.addEventListener('click', function () {
-          var arr = state.englishTileInput[wid];
-          if (arr && arr.length) arr.pop();
-          renderEnglish();
-        });
-        var tileSubmit = $('#eng-tile-submit');
-        if (tileSubmit) tileSubmit.addEventListener('click', function () {
-          var arr = state.englishTileInput[wid] || [];
-          var entry = state.wordBank.byId[wid];
-          var built = arr.map(function (idx) { return entry.word.charAt(idx); }).join('');
-          answerEnglish(wid, built);
-        });
-      }
-    }
-  }
-
-  function answerEnglish(wordId, typedWord) {
-    if (state.englishBusy) return;
-    var typed = String(typedWord || '').trim();
-    if (!typed) return;
-    var entry = state.wordBank.byId[wordId];
-    var correct = !!entry && entry.word.toLowerCase() === typed.toLowerCase();
-    state.englishBusy = wordId;
-    state.englishFeedback = { wordId: wordId, correct: correct, picked: typed };
-    if (!correct) state.englishHints[wordId] = (state.englishHints[wordId] || 0) + 1;
-    renderEnglish();
-
-    api('english.answer', { wordId: wordId, correct: correct, word: entry ? entry.word : '' }).then(function (data) {
-      if (state.boot && data.balance != null) state.boot.balance = data.balance;
-      if (data.granted > 0) toast('+' + data.granted + ' ' + t('common.talent'));
-      return api('english.dayLoad', {});
-    }).then(function (data) {
-      state.english = data;
-      setTimeout(function () {
-        state.englishBusy = null; state.englishFeedback = null;
-        delete state.englishTileInput[wordId];
-        renderEnglish();
-      }, 900);
-    }).catch(function (e) {
-      state.englishBusy = null;
-      state.englishFeedback = null;
-      delete state.englishTileInput[wordId];
-      toast(errMsg(e));
-      renderEnglish();
-    });
-  }
-
   // ── Records ────────────────────────────────────────────────────────
   function loadRecords() {
     $('#view-records').innerHTML = '<h2 data-i18n="records.title">' + t('records.title') + '</h2>' +
@@ -982,7 +686,6 @@
     if (state.active === 'reading') loadReading();
     if (state.active === 'shop') loadShop();
     if (state.active === 'records') loadRecords();
-    if (state.active === 'english' && state.english) renderEnglish();
   }
 
   // ── init ───────────────────────────────────────────────────────────

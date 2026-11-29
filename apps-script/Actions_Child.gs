@@ -130,8 +130,7 @@ function publicSettings_(settings) {
     doodleDailyCap: settingNum_(settings, '낙서일일상한', 10),
     defaultLang: settings['기본언어'] || 'ko',
     defaultTheme: settings['기본테마'] || 'blue',
-    streakBonus: settingNum_(settings, '연속달성보너스', 20),
-    englishDailyCap: settingNum_(settings, '영어일일상한', 50)
+    streakBonus: settingNum_(settings, '연속달성보너스', 20)
   };
 }
 

@@ -25,9 +25,7 @@ var SHEET = {
   MOOD: '기분',
   EXCEPTION: '예외요청',
   DOODLE: '낙서',
-  EVENTLOG: '이벤트로그',
-  ENGLISH_DAILY: '영어일일문제',
-  ENGLISH_PROGRESS: '영어단어진행'
+  EVENTLOG: '이벤트로그'
 };
 
 /** Column order for each sheet — the single source of truth for setup + I/O. */
@@ -42,16 +40,14 @@ var COLUMNS = {
   '기분': ['날짜', '기분', '메모'],
   '예외요청': ['요청id', '요청일시', '대상날짜', '사유', '상태', '부모메모'],
   '낙서': ['낙서id', '일시', '날짜', '제목', '파일id', '크기'],
-  '이벤트로그': ['서버시각', '액션', '요청id', '결과', '페이로드'],
-  '영어일일문제': ['날짜', '과목', '단어id', '순서', '상태', '정답여부', '지급달란트'],
-  '영어단어진행': ['단어id', '정답횟수', '마지막시도일']
+  '이벤트로그': ['서버시각', '액션', '요청id', '결과', '페이로드']
 };
 
 /** Enumerations. */
 var STATUS = {
   DAILY: { PENDING: '대기', DONE: '완료', OVERDUE: '마감초과', EXCEPTION: '예외' },
   LEDGER: { EARN: '획득', SPEND: '사용', CANCEL: '취소' },
-  SOURCE: { TASK: '할일', READING: '독서', BONUS: '보너스', SHOP: '상점', ENGLISH: '영어' },
+  SOURCE: { TASK: '할일', READING: '독서', BONUS: '보너스', SHOP: '상점' },
   PURCHASE: { PENDING: '수령대기', DONE: '완료', CANCELLED: '취소' },
   EXCEPTION: { PENDING: '대기', APPROVED: '승인', REJECTED: '거절' },
   EVENT: { OK: '성공', FAIL: '실패', DUP: '중복무시' }
@@ -67,18 +63,13 @@ var DEFAULT_SETTINGS = [
   ['낙서일일상한', '10', '하루 저장 가능한 낙서 수'],
   ['기본언어', 'ko', '최초 접속 시 언어'],
   ['기본테마', 'blue', '최초 접속 시 테마'],
-  ['연속달성보너스', '20', '7일 연속 달성 시 보너스 달란트'],
-  ['영어기준일', '2026-09-04', '리딩/에세이 N주차 헤드스타트가 시작하는 금요일 날짜 (내부 기준, 학교 일정 바뀌면 수동 조정)'],
-  ['영어기준주차', '4', '영어기준일에 해당하는 주차 번호 (WeekN/EssayN 세트 이름에 대응)'],
-  ['영어일일상한', '50', '하루 리딩+에세이 통합 달란트 상한 (연속 정답일수록 문제당 지급이 올라감)']
+  ['연속달성보너스', '20', '7일 연속 달성 시 보너스 달란트']
 ];
 
 /** Whitelist: which actions each scope may call (§7.5 "쓰기 차단"). */
 var ACTION_SCOPE = {
   'bootstrap': ['child'],
   'day.load': ['child'],
-  'english.dayLoad': ['child'],
-  'english.answer': ['child'],
   'task.complete': ['child'],
   'task.uncomplete': ['child'],
   'mood.set': ['child'],
@@ -99,7 +90,7 @@ var ACTION_SCOPE = {
 var WRITE_ACTIONS = {
   'task.complete': true, 'task.uncomplete': true, 'mood.set': true,
   'reading.create': true, 'shop.purchase': true, 'doodle.save': true,
-  'exception.request': true, 'english.answer': true
+  'exception.request': true
 };
 
 function prop_(key) {

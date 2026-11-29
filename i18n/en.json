@@ -3,7 +3,6 @@
   "tab.today": "Today",
   "tab.reading": "Reading",
   "tab.doodle": "Doodle",
-  "tab.english": "English",
   "tab.shop": "Shop",
   "tab.records": "Records",
 
@@ -33,8 +32,6 @@
   "today.recent.title": "Last 3 days",
   "today.reading.title": "Read & earn talent",
   "today.reading.desc": "Read a book and write about it — earn more every 100 characters",
-  "today.english.title": "Study English & earn talent",
-  "today.english.desc": "Answer today's English words to earn talent",
   "today.empty": "No tasks today. Take a rest!",
   "today.nav.prev": "Previous day",
   "today.nav.next": "Next day",
@@ -74,15 +71,6 @@
   "shop.confirm": "Buy '{name}' for {price} talent?",
   "shop.bought": "Bought it! Your parent will get it ready",
   "shop.empty": "No items right now",
-
-  "english.title": "Today's English Words",
-  "english.streak": "{n} in a row",
-  "english.allDone": "You finished today's words!",
-  "english.empty": "No new words today. Come back tomorrow!",
-  "english.submit": "Check",
-  "english.backspace": "Undo",
-  "english.yourSpelling": "You typed: {word}",
-  "english.correctAnswer": "Answer: {word}",
 
   "doodle.title": "Doodle",
   "doodle.pen": "Pen",
