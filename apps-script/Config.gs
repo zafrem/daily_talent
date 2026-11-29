@@ -25,6 +25,9 @@ var SHEET = {
   MOOD: '기분',
   EXCEPTION: '예외요청',
   DOODLE: '낙서',
+  DIARY: '일기',
+  NOVEL: '소설',
+  NOVEL_EP: '소설회차',
   EVENTLOG: '이벤트로그'
 };
 
@@ -40,6 +43,9 @@ var COLUMNS = {
   '기분': ['날짜', '기분', '메모'],
   '예외요청': ['요청id', '요청일시', '대상날짜', '사유', '상태', '부모메모'],
   '낙서': ['낙서id', '일시', '날짜', '제목', '파일id', '크기'],
+  '일기': ['일기id', '일시', '날짜', '날씨', '기분', '제목', '내용', '글자수', '지급달란트', '부모답글'],
+  '소설': ['소설id', '생성일시', '수정일시', '제목', '장르', '설명', '표지색상', '상태', '총회차', '총글자수', '부모감상평'],
+  '소설회차': ['회차id', '소설id', '회차번호', '일시', '날짜', '소제목', '요약', '파일id', '글자수', '지급달란트', '부모답글'],
   '이벤트로그': ['서버시각', '액션', '요청id', '결과', '페이로드']
 };
 
@@ -47,9 +53,10 @@ var COLUMNS = {
 var STATUS = {
   DAILY: { PENDING: '대기', DONE: '완료', OVERDUE: '마감초과', EXCEPTION: '예외' },
   LEDGER: { EARN: '획득', SPEND: '사용', CANCEL: '취소' },
-  SOURCE: { TASK: '할일', READING: '독서', BONUS: '보너스', SHOP: '상점' },
+  SOURCE: { TASK: '할일', READING: '독서', DIARY: '일기', NOVEL: '소설', BONUS: '보너스', SHOP: '상점' },
   PURCHASE: { PENDING: '수령대기', DONE: '완료', CANCELLED: '취소' },
   EXCEPTION: { PENDING: '대기', APPROVED: '승인', REJECTED: '거절' },
+  NOVEL: { ONGOING: '연재중', COMPLETED: '완결' },
   EVENT: { OK: '성공', FAIL: '실패', DUP: '중복무시' }
 };
 
@@ -60,6 +67,12 @@ var DEFAULT_SETTINGS = [
   ['독서기본달란트', '1', '독서 기록 시 기본 지급'],
   ['독서100자당달란트', '10', '감상문 100자마다 추가 지급'],
   ['독서일일상한', '30', '하루 독서 획득 상한 (0이면 무제한)'],
+  ['일기기본달란트', '2', '일기 작성 시 기본 지급'],
+  ['일기100자당달란트', '5', '일기 100자마다 추가 지급'],
+  ['일기일일상한', '15', '하루 일기 획득 상한 (0이면 무제한)'],
+  ['소설기본달란트', '2', '소설 회차 작성 시 기본 지급'],
+  ['소설300자당달란트', '5', '소설 300자마다 추가 지급'],
+  ['소설일일상한', '20', '하루 소설 획득 상한 (0이면 무제한)'],
   ['낙서일일상한', '10', '하루 저장 가능한 낙서 수'],
   ['기본언어', 'ko', '최초 접속 시 언어'],
   ['기본테마', 'blue', '최초 접속 시 테마'],
@@ -75,6 +88,14 @@ var ACTION_SCOPE = {
   'mood.set': ['child'],
   'reading.create': ['child'],
   'reading.list': ['child'],
+  'diary.save': ['child'],
+  'diary.list': ['child'],
+  'novel.list': ['child'],
+  'novel.create': ['child'],
+  'novel.status': ['child'],
+  'novel.episodes': ['child'],
+  'novel.episode.get': ['child'],
+  'novel.episode.save': ['child'],
   'shop.list': ['child'],
   'shop.purchase': ['child'],
   'doodle.save': ['child'],
@@ -89,7 +110,9 @@ var ACTION_SCOPE = {
 /** Actions that mutate state — forbidden for admin scope (FR-903, §7.4 FORBIDDEN). */
 var WRITE_ACTIONS = {
   'task.complete': true, 'task.uncomplete': true, 'mood.set': true,
-  'reading.create': true, 'shop.purchase': true, 'doodle.save': true,
+  'reading.create': true, 'diary.save': true,
+  'novel.create': true, 'novel.status': true, 'novel.episode.save': true,
+  'shop.purchase': true, 'doodle.save': true,
   'exception.request': true
 };
 

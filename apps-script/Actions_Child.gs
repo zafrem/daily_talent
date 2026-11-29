@@ -127,6 +127,12 @@ function publicSettings_(settings) {
     readingBase: settingNum_(settings, '독서기본달란트', 1),
     readingPer100: settingNum_(settings, '독서100자당달란트', 10),
     readingDailyCap: settingNum_(settings, '독서일일상한', 30),
+    diaryBase: settingNum_(settings, '일기기본달란트', 2),
+    diaryPer100: settingNum_(settings, '일기100자당달란트', 5),
+    diaryDailyCap: settingNum_(settings, '일기일일상한', 15),
+    novelBase: settingNum_(settings, '소설기본달란트', 2),
+    novelPer300: settingNum_(settings, '소설300자당달란트', 5),
+    novelDailyCap: settingNum_(settings, '소설일일상한', 20),
     doodleDailyCap: settingNum_(settings, '낙서일일상한', 10),
     defaultLang: settings['기본언어'] || 'ko',
     defaultTheme: settings['기본테마'] || 'blue',
@@ -353,6 +359,372 @@ function action_readingList(payload) {
     };
   }).reverse().slice(0, limit);
   return { items: items };
+}
+
+// ── diary ────────────────────────────────────────────────────────────────
+
+function action_diarySave(payload) {
+  var settings = readSettings_();
+  var today = today_(settings);
+  var base = settingNum_(settings, '일기기본달란트', 2);
+  var per100 = settingNum_(settings, '일기100자당달란트', 5);
+  var cap = settingNum_(settings, '일기일일상한', 15);
+
+  var content = String(payload.content || '');
+  var charCount = countChars_(content);
+  if (charCount === 0) throw new AppError_('BAD_REQUEST', '일기 내용을 적어주세요');
+
+  var computed = base + Math.floor(charCount / 100) * per100;
+  var rows = readObjects_(SHEET.DIARY);
+  var todayTotal = 0;
+  rows.forEach(function (r) {
+    if (asDateStr_(r['날짜']) === today) todayTotal += Number(r['지급달란트']) || 0;
+  });
+
+  var existing = payload.diaryId
+    ? find_(rows, function (r) { return String(r['일기id']) === String(payload.diaryId); })
+    : null;
+
+  var granted = 0;
+  var diaryId;
+  if (existing) {
+    diaryId = String(existing['일기id']);
+    var prevGranted = Number(existing['지급달란트']) || 0;
+    var otherToday = Math.max(0, todayTotal - prevGranted);
+    var newTotalForEntry = cap > 0 ? Math.max(0, Math.min(computed, cap - otherToday)) : computed;
+    var delta = Math.max(0, newTotalForEntry - prevGranted);
+    granted = delta;
+
+    existing['일시'] = isoNow_();
+    existing['날씨'] = payload.weather || existing['날씨'] || '맑음';
+    existing['기분'] = payload.mood || existing['기분'] || '좋음';
+    existing['제목'] = payload.title || '';
+    existing['내용'] = content;
+    existing['글자수'] = charCount;
+    existing['지급달란트'] = prevGranted + delta;
+    writeObjectRow_(SHEET.DIARY, existing);
+  } else {
+    diaryId = uuid_();
+    granted = cap > 0 ? Math.max(0, Math.min(computed, cap - todayTotal)) : computed;
+    appendObject_(SHEET.DIARY, {
+      '일기id': diaryId,
+      '일시': isoNow_(),
+      '날짜': payload.date || today,
+      '날씨': payload.weather || '맑음',
+      '기분': payload.mood || '좋음',
+      '제목': payload.title || '',
+      '내용': content,
+      '글자수': charCount,
+      '지급달란트': granted,
+      '부모답글': ''
+    });
+  }
+
+  if (granted > 0) {
+    ledgerAppend_({
+      kind: STATUS.LEDGER.EARN, source: STATUS.SOURCE.DIARY,
+      reason: '일기: ' + (payload.title || today), amount: granted, ref: diaryId
+    });
+  }
+
+  return {
+    diaryId: diaryId,
+    charCount: charCount,
+    granted: granted,
+    dailyTotal: todayTotal + granted,
+    dailyCap: cap,
+    balance: balance_()
+  };
+}
+
+function action_diaryList(payload) {
+  var limit = Math.min(Number(payload.limit) || 15, 50);
+  var offset = Math.max(Number(payload.offset) || 0, 0);
+  var all = readObjects_(SHEET.DIARY).reverse();
+  var slice = all.slice(offset, offset + limit);
+  var items = slice.map(function (r) {
+    return {
+      diaryId: String(r['일기id']),
+      at: String(r['일시']),
+      date: asDateStr_(r['날짜']),
+      weather: String(r['날씨'] || '맑음'),
+      mood: String(r['기분'] || ''),
+      title: String(r['제목'] || ''),
+      content: String(r['내용'] || ''),
+      charCount: Number(r['글자수']) || 0,
+      granted: Number(r['지급달란트']) || 0,
+      parentReply: String(r['부모답글'] || '')
+    };
+  });
+  return {
+    items: items,
+    total: all.length,
+    hasMore: offset + limit < all.length
+  };
+}
+
+// ── novel (chunked / Drive-backed storage for long AI stories) ───────────
+
+function action_novelList() {
+  var novels = readObjects_(SHEET.NOVEL).map(function (r) {
+    return {
+      novelId: String(r['소설id']),
+      createdAt: String(r['생성일시'] || ''),
+      updatedAt: String(r['수정일시'] || ''),
+      title: String(r['제목'] || ''),
+      genre: String(r['장르'] || ''),
+      description: String(r['설명'] || ''),
+      coverColor: String(r['표지색상'] || 'blue'),
+      status: String(r['상태'] || STATUS.NOVEL.ONGOING),
+      episodeCount: Number(r['총회차']) || 0,
+      totalChars: Number(r['총글자수']) || 0,
+      parentReview: String(r['부모감상평'] || '')
+    };
+  }).reverse();
+  return { items: novels };
+}
+
+function action_novelCreate(payload) {
+  var title = String(payload.title || '').trim();
+  if (!title) throw new AppError_('BAD_REQUEST', '소설 제목을 적어주세요');
+  var novelId = uuid_();
+  var now = isoNow_();
+  var item = {
+    '소설id': novelId,
+    '생성일시': now,
+    '수정일시': now,
+    '제목': title,
+    '장르': String(payload.genre || '판타지').trim(),
+    '설명': String(payload.description || '').trim(),
+    '표지색상': String(payload.coverColor || 'blue'),
+    '상태': STATUS.NOVEL.ONGOING,
+    '총회차': 0,
+    '총글자수': 0,
+    '부모감상평': ''
+  };
+  appendObject_(SHEET.NOVEL, item);
+  return {
+    novelId: novelId,
+    title: item['제목'],
+    genre: item['장르'],
+    description: item['설명'],
+    coverColor: item['표지색상'],
+    status: item['상태'],
+    episodeCount: 0,
+    totalChars: 0
+  };
+}
+
+function action_novelStatus(payload) {
+  var rows = readObjects_(SHEET.NOVEL);
+  var row = find_(rows, function (r) { return String(r['소설id']) === String(payload.novelId); });
+  if (!row) throw new AppError_('NOT_FOUND', '소설을 찾지 못했어요');
+  var nextStatus = payload.status === STATUS.NOVEL.COMPLETED
+    ? STATUS.NOVEL.COMPLETED
+    : STATUS.NOVEL.ONGOING;
+  row['상태'] = nextStatus;
+  row['수정일시'] = isoNow_();
+  writeObjectRow_(SHEET.NOVEL, row);
+  return { novelId: String(row['소설id']), status: nextStatus };
+}
+
+/**
+ * Returns only episode metadata + 150-char summary (never loads full Drive text)
+ * so the table of contents renders instantaneously even for 50+ long chapters.
+ */
+function action_novelEpisodes(payload) {
+  var novelId = String(payload.novelId || '');
+  var novels = readObjects_(SHEET.NOVEL);
+  var novel = find_(novels, function (r) { return String(r['소설id']) === novelId; });
+  if (!novel) throw new AppError_('NOT_FOUND', '소설을 찾지 못했어요');
+
+  var eps = readObjects_(SHEET.NOVEL_EP)
+    .filter(function (r) { return String(r['소설id']) === novelId; })
+    .map(function (r) {
+      return {
+        episodeId: String(r['회차id']),
+        novelId: String(r['소설id']),
+        epNum: Number(r['회차번호']) || 1,
+        at: String(r['일시'] || ''),
+        date: asDateStr_(r['날짜']),
+        subtitle: String(r['소제목'] || ''),
+        summary: String(r['요약'] || ''),
+        charCount: Number(r['글자수']) || 0,
+        granted: Number(r['지급달란트']) || 0,
+        parentReply: String(r['부모답글'] || '')
+      };
+    });
+  eps.sort(function (a, b) { return a.epNum - b.epNum; });
+
+  return {
+    novel: {
+      novelId: String(novel['소설id']),
+      title: String(novel['제목'] || ''),
+      genre: String(novel['장르'] || ''),
+      description: String(novel['설명'] || ''),
+      coverColor: String(novel['표지색상'] || 'blue'),
+      status: String(novel['상태'] || STATUS.NOVEL.ONGOING),
+      episodeCount: Number(novel['총회차']) || eps.length,
+      totalChars: Number(novel['총글자수']) || 0,
+      parentReview: String(novel['부모감상평'] || '')
+    },
+    episodes: eps
+  };
+}
+
+/**
+ * Lazy-load a single episode's full text from Drive (or inline fallback).
+ */
+function action_novelEpisodeGet(payload) {
+  var epId = String(payload.episodeId || '');
+  var eps = readObjects_(SHEET.NOVEL_EP);
+  var ep = find_(eps, function (r) { return String(r['회차id']) === epId; });
+  if (!ep) throw new AppError_('NOT_FOUND', '회차를 찾지 못했어요');
+
+  var fileId = String(ep['파일id'] || '');
+  var content = fileId ? readNovelTextFile_(fileId) : '';
+  if (!content) content = String(ep['요약'] || '');
+
+  return {
+    episodeId: String(ep['회차id']),
+    novelId: String(ep['소설id']),
+    epNum: Number(ep['회차번호']) || 1,
+    date: asDateStr_(ep['날짜']),
+    subtitle: String(ep['소제목'] || ''),
+    content: content,
+    charCount: Number(ep['글자수']) || 0,
+    granted: Number(ep['지급달란트']) || 0,
+    parentReply: String(ep['부모답글'] || '')
+  };
+}
+
+/**
+ * Save or update a novel episode. Supports both single-shot save and multi-part
+ * chunked upload (`chunkIndex` / `totalChunks`) for very long AI novels.
+ * Full text is stored in Google Drive (`소설/` folder), while only a 150-char
+ * summary is kept in Google Sheets so spreadsheet I/O stays fast.
+ */
+function action_novelEpisodeSave(payload) {
+  var settings = readSettings_();
+  var today = today_(settings);
+  var base = settingNum_(settings, '소설기본달란트', 2);
+  var per300 = settingNum_(settings, '소설300자당달란트', 5);
+  var cap = settingNum_(settings, '소설일일상한', 20);
+
+  var novelId = String(payload.novelId || '');
+  var novels = readObjects_(SHEET.NOVEL);
+  var novel = find_(novels, function (r) { return String(r['소설id']) === novelId; });
+  if (!novel) throw new AppError_('NOT_FOUND', '소설을 찾지 못했어요');
+
+  var chunkIndex = Number(payload.chunkIndex) || 0;
+  var totalChunks = Number(payload.totalChunks) || 1;
+  var isAppend = chunkIndex > 0;
+  var isFinalChunk = (chunkIndex + 1) >= totalChunks;
+
+  var eps = readObjects_(SHEET.NOVEL_EP);
+  var existing = payload.episodeId
+    ? find_(eps, function (r) { return String(r['회차id']) === String(payload.episodeId); })
+    : null;
+
+  var episodeId = existing ? String(existing['회차id']) : (payload.episodeId || uuid_());
+  var epNum = existing ? (Number(existing['회차번호']) || 1) : 0;
+  if (!epNum) {
+    var maxEp = 0;
+    eps.forEach(function (r) {
+      if (String(r['소설id']) === novelId) {
+        var n = Number(r['회차번호']) || 0;
+        if (n > maxEp) maxEp = n;
+      }
+    });
+    epNum = maxEp + 1;
+  }
+
+  var existingFileId = existing ? String(existing['파일id'] || '') : '';
+  var fileName = 'novel_' + novelId.slice(0, 8) + '_ep' + epNum + '_' + episodeId.slice(0, 8) + '.txt';
+  var savedFile = saveNovelTextFile_(payload.content || '', fileName, existingFileId, isAppend);
+  var fullText = savedFile.fullText;
+  var charCount = countChars_(fullText);
+  var summary = fullText.replace(/\s+/g, ' ').trim().slice(0, 150);
+
+  // Talent calculation only runs on the final chunk so multi-chunk saves don't double-count.
+  var granted = 0;
+  var todayTotal = 0;
+  eps.forEach(function (r) {
+    if (asDateStr_(r['날짜']) === today) todayTotal += Number(r['지급달란트']) || 0;
+  });
+
+  var prevGranted = existing ? (Number(existing['지급달란트']) || 0) : 0;
+  if (isFinalChunk && charCount > 0) {
+    var computed = base + Math.floor(charCount / 300) * per300;
+    var otherToday = Math.max(0, todayTotal - prevGranted);
+    var allowedForEp = cap > 0 ? Math.max(0, Math.min(computed, cap - otherToday)) : computed;
+    granted = Math.max(0, allowedForEp - prevGranted);
+  }
+
+  var now = isoNow_();
+  if (existing) {
+    if (payload.subtitle !== undefined) existing['소제목'] = String(payload.subtitle || '');
+    existing['일시'] = now;
+    existing['요약'] = summary;
+    existing['파일id'] = savedFile.fileId;
+    existing['글자수'] = charCount;
+    existing['지급달란트'] = prevGranted + granted;
+    writeObjectRow_(SHEET.NOVEL_EP, existing);
+  } else {
+    var newEp = {
+      '회차id': episodeId,
+      '소설id': novelId,
+      '회차번호': epNum,
+      '일시': now,
+      '날짜': today,
+      '소제목': String(payload.subtitle || (epNum + '화')),
+      '요약': summary,
+      '파일id': savedFile.fileId,
+      '글자수': charCount,
+      '지급달란트': granted,
+      '부모답글': ''
+    };
+    appendObject_(SHEET.NOVEL_EP, newEp);
+    eps.push(newEp);
+  }
+
+  if (isFinalChunk) {
+    // Recompute novel aggregate stats (episodeCount & totalChars)
+    var epCount = 0, totalChars = 0;
+    eps.forEach(function (r) {
+      if (String(r['소설id']) === novelId) {
+        epCount++;
+        if (String(r['회차id']) === episodeId) totalChars += charCount;
+        else totalChars += Number(r['글자수']) || 0;
+      }
+    });
+    novel['총회차'] = epCount;
+    novel['총글자수'] = totalChars;
+    novel['수정일시'] = now;
+    writeObjectRow_(SHEET.NOVEL, novel);
+
+    if (granted > 0) {
+      ledgerAppend_({
+        kind: STATUS.LEDGER.EARN, source: STATUS.SOURCE.NOVEL,
+        reason: '소설: ' + String(novel['제목'] || '') + ' (' + epNum + '화)',
+        amount: granted, ref: episodeId
+      });
+    }
+  }
+
+  return {
+    episodeId: episodeId,
+    novelId: novelId,
+    epNum: epNum,
+    chunkIndex: chunkIndex,
+    totalChunks: totalChunks,
+    done: isFinalChunk,
+    charCount: charCount,
+    granted: granted,
+    dailyTotal: todayTotal + granted,
+    dailyCap: cap,
+    balance: balance_()
+  };
 }
 
 // ── shop ─────────────────────────────────────────────────────────────────

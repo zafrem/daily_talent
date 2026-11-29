@@ -80,7 +80,7 @@ function countChars_(s) {
 
 /** Read a sheet as array of objects keyed by its header row. */
 function readObjects_(name) {
-  var sh = sheet_(name);
+  var sh = ensureSheet_(name);
   var range = sh.getDataRange();
   var values = range.getValues();
   if (values.length < 2) return [];
@@ -95,18 +95,30 @@ function readObjects_(name) {
   return out;
 }
 
+/** Auto-create a known schema sheet if it doesn't exist yet (smooth upgrades). */
+function ensureSheet_(name) {
+  var s = ss_().getSheetByName(name);
+  if (s) return s;
+  var cols = COLUMNS[name];
+  if (!cols) throw new Error('Sheet not found: ' + name);
+  s = ss_().insertSheet(name);
+  s.getRange(1, 1, 1, cols.length).setValues([cols]).setFontWeight('bold');
+  s.setFrozenRows(1);
+  return s;
+}
+
 /** Append one object as a row, ordered by the sheet's known column list. */
 function appendObject_(name, obj) {
   var cols = COLUMNS[name];
   var row = cols.map(function (c) { return obj[c] === undefined ? '' : obj[c]; });
-  sheet_(name).appendRow(row);
+  ensureSheet_(name).appendRow(row);
   return row;
 }
 
 /** Append many rows at once. */
 function appendRows_(name, rows) {
   if (!rows.length) return;
-  var sh = sheet_(name);
+  var sh = ensureSheet_(name);
   var start = sh.getLastRow() + 1;
   sh.getRange(start, 1, rows.length, rows[0].length).setValues(rows);
 }
@@ -115,7 +127,7 @@ function appendRows_(name, rows) {
 function writeObjectRow_(name, obj) {
   var cols = COLUMNS[name];
   var row = cols.map(function (c) { return obj[c] === undefined ? '' : obj[c]; });
-  sheet_(name).getRange(obj._row, 1, 1, row.length).setValues([row]);
+  ensureSheet_(name).getRange(obj._row, 1, 1, row.length).setValues([row]);
 }
 
 /** Settings sheet → { key: value } map. */

@@ -41,3 +41,39 @@ function doodleDataUrl_(fileId) {
     return null;
   }
 }
+
+/**
+ * Save or overwrite a novel episode's full text in Drive (`소설/` subfolder) so
+ * long AI-assisted chapters never bloat Spreadsheet cells or slow down sheet
+ * reads. When `append` is true and `existingFileId` is present, appends the
+ * chunk to the existing file for multi-part uploads.
+ */
+function saveNovelTextFile_(text, name, existingFileId, append) {
+  var folder = driveSub_('소설');
+  var content = String(text || '');
+  if (existingFileId) {
+    try {
+      var existing = DriveApp.getFileById(existingFileId);
+      if (append) {
+        content = existing.getBlob().getDataAsString('UTF-8') + content;
+      }
+      existing.setContent(content);
+      return { fileId: existing.getId(), fullText: content };
+    } catch (e) {
+      // If the file was deleted from Drive, recreate it below.
+    }
+  }
+  var blob = Utilities.newBlob(content, 'text/plain; charset=utf-8', name);
+  var file = folder.createFile(blob);
+  return { fileId: file.getId(), fullText: content };
+}
+
+/** Read a novel episode's full UTF-8 text from Drive by fileId. */
+function readNovelTextFile_(fileId) {
+  if (!fileId) return '';
+  try {
+    return DriveApp.getFileById(fileId).getBlob().getDataAsString('UTF-8');
+  } catch (e) {
+    return '';
+  }
+}
